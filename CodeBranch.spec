@@ -5,7 +5,7 @@ a = Analysis(
     ['desktop.py'],
     pathex=[],
     binaries=[],
-    datas=[(file, '.') for file in ('analyze.cjs','index.html','app.js','flow.js','flow.css','CodeBranch.ico','THIRD_PARTY_NOTICES.txt')]
+    datas=[(file, '.') for file in ('analyze.cjs','business.cjs','index.html','app.js','flow.js','flow.css','CodeBranch.ico','THIRD_PARTY_NOTICES.txt')]
         + [('node_modules/web-tree-sitter/'+name, 'node_modules/web-tree-sitter')
            for name in ('tree-sitter.js','tree-sitter.wasm','package.json','LICENSE')]
         + [('node_modules/tree-sitter-wasms/out/tree-sitter-'+lang+'.wasm','node_modules/tree-sitter-wasms/out')

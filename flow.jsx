@@ -2,6 +2,7 @@ import '@fontsource-variable/inter'
 import '@fontsource-variable/jetbrains-mono'
 import {observationKey,syncObservation,taskItems,evidence,matchingCalls} from './activity.mjs'
 window.observations={executionGroups,observationKey,syncObservation,taskItems,evidence,matchingCalls}
+import {UnifiedMap} from './business.jsx'
 import {Engineering} from './engineering.jsx'
 import {fileJourney,argumentChanges,journalCopy,stepLook,keySteps,runTitle,activityTree,explainActivity,explainPart,parseDiff,scopeLiveActivity} from './activity.mjs'
 window.fileJourney=fileJourney
@@ -17,9 +18,10 @@ import {createRoot} from 'react-dom/client'
 import {ReactFlow, Handle, Position, MiniMap, BaseEdge, applyNodeChanges} from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
 import './flow-theme.css'
-import {Database,FileSpreadsheet,Settings,Sparkles,Eye,Globe,NotebookPen,PencilLine,Bell,Pause,Square,EllipsisVertical,Logs,Maximize,ListFilter,Download,CodeXml,History,CheckCircle2,AlertCircle,Play,Bot,Route,Terminal,PanelLeft,GitFork,Search,Network,Braces,Activity,Workflow,Scan,Radio,FoldHorizontal,MessageSquare,
+import './studio.css'
+import {RefreshCw,ArrowUp,ArrowUpRight,Paperclip,CircleHelp,Database,FileSpreadsheet,Settings,Sparkles,Eye,Globe,NotebookPen,PencilLine,Bell,Pause,Square,EllipsisVertical,Logs,Maximize,ListFilter,Download,CodeXml,History,CheckCircle2,AlertCircle,Play,Bot,Route,Terminal,PanelLeft,GitFork,Search,Network,Braces,Activity,Workflow,Scan,Radio,FoldHorizontal,MessageSquare,
   Folder,FolderOpen,FileCode2,FileText,Monitor,Server,BookOpen,Layers,Settings2,Cloud,FlaskConical} from 'lucide-react'
-const icons={Layers,Sparkles,CodeXml,Eye,Globe,NotebookPen,PencilLine,Play,AlertCircle,Bell,Pause,Square,EllipsisVertical,Logs,Maximize,ListFilter,Download,Settings2,FileText,History,Bot,Terminal,Route,BookOpen,PanelLeft,GitFork,Search,Network,Braces,Activity,Workflow,Scan,Radio,FoldHorizontal,FlaskConical,Folder,MessageSquare}
+const icons={RefreshCw,ArrowUp,ArrowUpRight,Paperclip,CircleHelp,Layers,Sparkles,CodeXml,Eye,Globe,NotebookPen,PencilLine,Play,AlertCircle,Bell,Pause,Square,EllipsisVertical,Logs,Maximize,ListFilter,Download,Settings2,FileText,History,Bot,Terminal,Route,BookOpen,PanelLeft,GitFork,Search,Network,Braces,Activity,Workflow,Scan,Radio,FoldHorizontal,FlaskConical,Folder,MessageSquare}
 window.argumentChanges=argumentChanges
 window.journalCopy=journalCopy
 window.stepLook=stepLook
@@ -28,6 +30,7 @@ window.stepIcon=(el,e)=>{
  createRoot(el).render(<Icon size={17} strokeWidth={2.2}/>)
 }
 document.querySelectorAll('[data-icon]').forEach(el=>{
+  el.setAttribute('aria-hidden','true')
   const Icon=icons[el.dataset.icon]
   if(Icon)createRoot(el).render(<Icon size={18} strokeWidth={1.8}/>)
 })
@@ -78,9 +81,10 @@ function BranchEdge({id,sourceX:x,sourceY:y,targetX:u,targetY:v,data}){
   }
   if(data.sequence){
     const mid=(y+v)/2
+    const ink=data.tone==='error'?'#dc4560':data.active?'#3566ed':'#99afcf'
     return <>
-      <BaseEdge id={id} path={`M ${x} ${y} C ${x} ${mid} ${u} ${mid} ${u} ${v-5}`} style={{stroke:data.active?'#078464':'#8998af',strokeWidth:1.8}}/>
-      <path d={`M ${u-5} ${v-8} l5 7 5 -7Z`} fill="#75869f"/>
+      <BaseEdge id={id} path={`M ${x} ${y} C ${x} ${mid} ${u} ${mid} ${u} ${v-5}`} style={{stroke:ink,strokeWidth:1.8}}/>
+      <path d={`M ${u-5} ${v-8} l5 7 5 -7Z`} fill={ink}/>
     </>
   }
   const bend=Math.max(25,Math.abs(u-x)*.48)
@@ -101,10 +105,10 @@ function Branch({data}){
     data.file?(/\.(tsx?|jsx?|py)$/.test(data.label)?FileCode2:FileText):Braces
   return <>
     <Handle id="in" type="target" position={data.event?.runtime?Position.Left:data.sequence?Position.Top:data.left?Position.Right:Position.Left}/>
-    <button className={'branch-card '+data.classes+(data.toggle?' has-toggle':'')} title={data.title} style={{'--c':data.color}}
+    <button className={'branch-card '+(data.active?'is-live ':'')+data.classes+(data.toggle?' has-toggle':'')} title={data.title} style={{'--c':data.color}}
       onKeyDown={e=>{if(e.key==='Enter'||e.key===' ')e.stopPropagation()}}
       onClick={e=>{if(e.detail===0){e.stopPropagation();data.click()}}}>
-      {data.number&&<span className="step-number">{String(data.number).padStart(2,'0')}</span>}
+      {data.number&&<span className="step-number">{data.number}</span>}
       {data.event?.runtime?<span className="call-number">#{data.event.order}</span>:<Icon size={34} strokeWidth={1.8}/>}
       {data.kind==='agent'?<div className="actor-copy">
         <b>{data.label}{data.area&&<span> · {data.area}</span>}</b>
@@ -185,6 +189,7 @@ window.createBranchFlow=(host,changed)=>{
 import {executionGroups} from './activity.mjs'
 function TraceOverview(props){
  const {items,layer,go,focus,onSelect}=props
+ if(layer===0&&!props.archived&&!items[0]?.runtime&&window.codeBranchDesktop)return <UnifiedMap {...props}><Engineering {...props}/></UnifiedMap>
  if(layer!==0||!items[0]?.runtime)return <Engineering {...props}/>
  const groups=executionGroups(items)
  const group=groups.find(g=>g.calls.includes(focus))
@@ -197,9 +202,10 @@ function TraceOverview(props){
 }
 window.createOverview=host=>{
  const root=createRoot(host)
- return props=>root.render(props?<TraceOverview key={props.focus?.run+'-'+props.layer} {...props}/>:null)
+ return props=>root.render(props?<TraceOverview key={!props.archived&&props.layer===0?props.projectId:props.focus?.run+'-'+props.layer} {...props}/>:null)
 }
 
+const savedFilters=new Map()
 function BusinessMap({groups,go,focus,onSelect}){
  const [zoom,setZoom]=useState(1)
  const scroller=useRef(null)
@@ -214,7 +220,13 @@ function BusinessMap({groups,go,focus,onSelect}){
    return ()=>el.removeEventListener('wheel',wheel)
  },[])
  const [overflow,setOverflow]=useState(false)
- const [filter,setFilter]=useState(-1)
+ const run=groups[0]?.root.run
+ const [filter,changeFilter]=useState(()=>groups.findIndex(g=>g.root.id===savedFilters.get(run)))
+ function setFilter(index){
+   if(index<0)savedFilters.delete(run)
+   else savedFilters.set(run,groups[index].root.id)
+   changeFilter(index)
+ }
  useEffect(()=>{
    if(filter>=0&&!groups[filter]?.calls.includes(focus))setFilter(-1)
  },[focus,filter])
@@ -225,12 +237,13 @@ function BusinessMap({groups,go,focus,onSelect}){
    observer.observe(el)
    return ()=>observer.disconnect()
  },[])
- const root={label:groups.every(g=>g.excel)?'Nhận tệp Excel':'Bắt đầu',links:new Map(),refs:[]}
+ const root={label:groups.every(g=>g.title===groups[0].title)?groups[0].title:'Các lượt chạy',links:new Map(),refs:[]}
  groups.forEach((g,i)=>{
    let node=root
    node.refs.push({i,event:g.root})
-   const steps=g.steps.slice()
-   if(g.steps.at(-1).event.fn!=='insert'||g.outcome!=='Đã gọi hàm lưu')steps.push({label:g.outcome,event:g.steps.at(-1).event,end:true})
+   const steps=g.steps.filter(s=>s.event!==g.root)
+   if(!steps.length)steps.push({label:'Không ghi nhận hàm con',event:g.root,leaf:true})
+   if(g.steps.at(-1).event.fn!=='insert'||g.outcome!=='Đã gọi hàm lưu')steps.push({label:g.outcome,event:g.root,end:true})
    for(const step of steps){
      const key=JSON.stringify([step.end,step.label,step.event.fn,step.event.file])
      if(!node.links.has(key))node.links.set(key,{...step,refs:[],links:new Map()})
@@ -248,13 +261,13 @@ function BusinessMap({groups,go,focus,onSelect}){
    if(!kids.length)n.x=205+leaves++*410
    else{
      for(const child of kids){
-       visit(child,y+(n.split?114:94))
+       visit(child,y+(n.split?130:100))
        edges.push([n,child])
      }
      n.x=(kids[0].x+kids.at(-1).x)/2
    }
  }
- visit(root,40)
+ visit(root,48)
  const width=leaves*410,height=Math.max(...nodes.map(n=>n.y))+38
  useEffect(()=>{
    const el=scroller.current
@@ -271,32 +284,32 @@ function BusinessMap({groups,go,focus,onSelect}){
   <div className="map-switch">{['Tất cả',...groups.map((_,i)=>'Lượt '+(i+1))].map((s,i)=>
     <button key={s} aria-pressed={filter===i-1} onClick={()=>{setFilter(i-1);if(i)onSelect(groups[i-1].steps[0].event)}}>{s}</button>)}</div>
   <div className="map-tools"><button aria-label="Thu nhỏ" onClick={()=>setZoom(Math.max(.25,zoom-.1))}>−</button><button title="Đặt lại" onClick={()=>setZoom(1)}>{Math.round(zoom*100)}%</button><button aria-label="Phóng to" onClick={()=>setZoom(Math.min(2,zoom+.1))}>+</button><button title="Vừa khung" onClick={()=>{const el=scroller.current;setZoom(Math.min(1,(el.clientWidth-12)/width,(el.clientHeight-16)/height));el.scrollTo(0,0)}}><Maximize size={16}/></button></div>
+  <div className="branch-context"><strong>{filter<0?groups.length+' lượt chạy':'Lượt '+(filter+1)} · {(filter<0?groups.flatMap(g=>g.calls):groups[filter]?.calls||[]).length} lời gọi</strong><span>Nhánh theo lời gọi đã ghi · Tên bước diễn giải từ mã</span></div>
   <div ref={scroller} className="map-scroll">
   <svg className="diagram" style={{width:width*zoom,height:height*zoom}} viewBox={`0 0 ${width} ${height}`} aria-label="Sơ đồ các đường đi đã ghi nhận">
    <defs><marker id="arrow-map" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0L7 3.5L0 7Z" fill="#52778d"/></marker></defs>
    {edges.map(([p,n],i)=>{
-     const y=p.y+(p.split?44:32),bottom=n.y-(n.split?46:34),mid=y+17
+     const y=p.y+32,bottom=n.y-36,mid=y+20
+     const path=`M${p.x} ${y} V${mid} H${n.x} V${bottom}`
+     const lx=n.x,ly=mid
      const side=Math.sign(n.x-p.x)
-     const fork=p.split&&p.links.size===2
-     const path=fork?`M${p.x+side*135} ${p.y} H${n.x-side*16} Q${n.x} ${p.y} ${n.x} ${p.y+16} V${bottom}`:`M${p.x} ${y} V${mid} H${n.x} V${bottom}`
-     const lx=fork?n.x+side*17:n.x,ly=fork?p.y:mid
      return <g key={i} opacity={find(n)?1:.16}>
        <path d={path} stroke="#52778d" strokeWidth="1.7" fill="none" markerEnd="url(#arrow-map)"/>
-       {p.split&&<g><rect x={lx-42} y={ly-12} width="84" height="24" rx="12" fill={side<0?'#dbf8ef':'#e8e4ff'}/><text x={lx} y={ly+4} textAnchor="middle" fontSize="12" fontWeight="600">{label(n)}</text></g>}
+       {p.split&&<g><rect x={lx-42} y={ly-12} width="84" height="24" rx="12" fill={side<0?'#dbf8ef':'#e8e4ff'}/><text x={lx} y={ly+4} textAnchor="middle" fontSize="12" fontWeight="600">{n.refs.length>3?n.refs.length+' lượt':label(n)}</text></g>}
      </g>
    })}
    {nodes.map((n,i)=>{
      const target=find(n),start=n===root,done=n.end
      const Icon=start?Play:done?Square:n.event.fn==='insert'?Database:n.event.fn==='read_rows'?FileSpreadsheet:n.event.fn==='hash_password'?Settings:CodeXml
-     const hint=done?'':(target?.event.fn||n.event?.fn||'')+'()'
-     const active=target&&n.refs.some(r=>r.event.id===focus?.id)&&!done
-     return <g key={i} transform={`translate(${n.x} ${n.y})`} opacity={target?1:.2}>
-      {n.split&&<path d="M0 -44 L135 0 L0 44 L-135 0Z" fill="#fff4d7" stroke="#c88720" strokeWidth="1.6"/>}
+     const event=target?.event||n.refs[0].event
+     const hint=done?'Kết quả của '+event.fn+'()':n.leaf?'Trong phạm vi ghi':event.fn+'()'
+     const active=target&&n.refs.some(r=>r.event.id===focus?.id)&&!done&&!n.leaf
+     return <g key={i} transform={`translate(${n.x} ${n.y})`} opacity={target?1:.26}>
       <foreignObject x="-148" y="-32" width="296" height="64">
-       <button disabled={!target} className={'map-node '+(target?.event.failed?'error ':target?.event.running?'running ':'')+(active?'current ':'')+(n.split?'decision':start?'start':done?'end':'')} title={label(n)+' · Bấm đúp để xem thực thi'} onClick={()=>window.innerWidth<=1000?go(1,target.event):onSelect(target.event)} onDoubleClick={()=>go(1,target.event)}>
-        {!n.split&&<i className={Icon===FileSpreadsheet?'excel':''}><Icon size={23}/></i>}
+       <button disabled={!target} className={'map-node '+(target?.event.failed?'error ':target?.event.running?'running ':'')+(active?'current ':'')+(start?'start':done?'end':'')} title={label(n)+' · Bấm đúp để xem thực thi'} onClick={()=>window.innerWidth<=1000?go(1,target.event):onSelect(target.event)} onDoubleClick={()=>go(1,target.event)}>
+        {<i className={Icon===FileSpreadsheet?'excel':''}><Icon size={23}/></i>}
         <span><b>{n.label}</b><small>{hint}</small></span>
-        {!start&&!done&&!n.split&&target&&!target.event.running&&(target.event.failed?<AlertCircle color="#c73850" size={17}/>:<CheckCircle2 color="#0aae6c" size={17}/>)}
+        {!start&&!done&&!n.leaf&&target&&!target.event.running&&(target.event.failed?<AlertCircle color="#c73850" size={17}/>:<CheckCircle2 color="#0aae6c" size={17}/>)}
        </button>
       </foreignObject>
      </g>

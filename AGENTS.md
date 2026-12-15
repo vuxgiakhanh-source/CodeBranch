@@ -17,7 +17,7 @@
 
 ## Bàn giao gần nhất
 
-15/12/2026 chuyển máy qua Git. Xem README.md và mục Chuyển máy cuối CONTEXTS.md. Kiến trúc và Mã nguồn đang làm dở, cần nối mô hình vào engineering.jsx và thử lại luồng Excel.
+15/12/2026 xem Thanh zoom và nhóm điều khiển cuối CONTEXTS.md. Giữ zoom chỉ tác động vùng sơ đồ, đồng bộ thanh trượt và nút. Điều khiển lượt đặt trong Tùy chọn. Build sau sửa page-map.jsx hoặc studio.css.
 
 ## Làm việc với người dùng
 

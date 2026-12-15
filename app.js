@@ -112,23 +112,31 @@ rebuild(index)
 buildOverview()
 const f=q('.field'),world=q('.world'),panel=q('aside')
 const layerBar=q('#run-layers'),layerHost=q('#run-overview'),paintOverview=window.createOverview(layerHost)
-let layer=1,layerFocus=null,originEvent=null,selectionPath=null
+let layer=0,layerFocus=null,originEvent=null,selectionPath=null
 const {observationKey,syncObservation,taskItems,evidence,matchingCalls}=window.observations
 const runPicker=q('#trace-runs'),groupPicker=q('#call-group'),detailZoom=q('#detail-zoom')
 const ratios=[1,1,1,1]
+const [zoomOut,zoomReset,zoomIn]=detailZoom.querySelectorAll('button')
+const zoomSlider=q('#detail-zoom-slider')
 function setDetailZoom(value){
  const previous=ratios[layer]
+ const scrollHost=layerHost.querySelector('.bm-canvas')||layerHost
+ const scrollTop=scrollHost.scrollTop
  const next=Math.max(.5,Math.min(2.5,Math.round(value*100)/100))
  ratios[layer]=next
  layerHost.style.setProperty('--detail-scale',next)
- detailZoom.children[1].textContent=Math.round(next*100)+'%'
- detailZoom.children[0].disabled=next<=.5
- detailZoom.children[2].disabled=next>=2.5
- if(previous!==next){layerHost.scrollTop*=next/previous;if(layer===2)displayLayer()}
+ const percent=Math.round(next*100)
+ zoomReset.textContent=percent+'%'
+ zoomSlider.value=percent
+ zoomSlider.setAttribute('aria-valuetext',percent+'%')
+ zoomOut.disabled=next<=.5
+ zoomIn.disabled=next>=2.5
+ if(previous!==next){scrollHost.scrollTop=scrollTop*next/previous;if(layer===2)displayLayer()}
 }
-detailZoom.children[0].onclick=()=>setDetailZoom(ratios[layer]-.1)
-detailZoom.children[1].onclick=()=>setDetailZoom(1)
-detailZoom.children[2].onclick=()=>setDetailZoom(ratios[layer]+.1)
+zoomOut.onclick=()=>setDetailZoom(ratios[layer]-.1)
+zoomReset.onclick=()=>setDetailZoom(1)
+zoomIn.onclick=()=>setDetailZoom(ratios[layer]+.1)
+zoomSlider.oninput=()=>setDetailZoom(zoomSlider.valueAsNumber/100)
 layerHost.addEventListener('wheel',e=>{
  if(detailZoom.hidden||!e.deltaY||(!e.ctrlKey&&layer!==2))return
  e.preventDefault()
@@ -222,16 +230,25 @@ function displayLayer(){
  root.classList.toggle('replay',!!archived)
  const runtime=!!all[0]?.event?.runtime
  const items=all[0]?.items||[]
- if(enabled)updateContext(items)
+ if(enabled){
+   updateContext(items)
+   const traceSummary=q('#trace-summary')
+   traceSummary.title=traceSummary.textContent
+ }
  else q('#trace-context').hidden=true
  layerBar.hidden=!enabled
+ q('#run-screen-actions').hidden=!enabled
+ q('#pause-flow').hidden=!!archived
+ q('#stop-flow').hidden=!!archived
  layerHost.hidden=!enabled||layer===1
  detailZoom.hidden=layerHost.hidden||layer===0&&runtime
  if(!detailZoom.hidden)setDetailZoom(ratios[layer])
  world.inert=!layerHost.hidden
  q('.zoom').inert=!layerHost.hidden
  q('#fit').title=enabled&&runtime?'Về 100% tại lời gọi được chọn':'Căn lại toàn bộ sơ đồ'
- layerBar.querySelectorAll('button').forEach((button,i)=>button.setAttribute('aria-pressed',String(i===layer)))
+ layerButtons.forEach((button,i)=>button.setAttribute('aria-pressed',String(i===layer)))
+ technicalLabel.firstChild.nodeValue=layer===0?'Xem sâu ':layerButtons[layer].textContent.trim()+' '
+ if(!enabled)technicalMenu.open=false
  dock.hidden=!enabled||!runtime||layer!==0||root.classList.contains('inspector-open')
  root.classList.toggle('with-dock',!dock.hidden)
  if(!dock.hidden)showDockTab(q('#codex-chat').hidden?(dockTab===1?0:dockTab):1)
@@ -267,7 +284,24 @@ function chooseLayer(next,event){
    else traceDetail(node,false)
  }
 }
-layerBar.querySelectorAll('button').forEach((button,i)=>button.onclick=()=>chooseLayer(i))
+const layerButtons=[...layerBar.querySelectorAll('button')]
+const technicalMenu=q('#technical-layers'),technicalLabel=technicalMenu.querySelector('summary')
+layerButtons.forEach((button,i)=>button.onclick=()=>{
+ const restoreFocus=i>0&&technicalMenu.open&&technicalMenu.contains(document.activeElement)
+ technicalMenu.open=false
+ chooseLayer(i)
+ if(restoreFocus)technicalLabel.focus()
+})
+document.addEventListener('pointerdown',event=>{
+ if(technicalMenu.open&&!technicalMenu.contains(event.target))technicalMenu.open=false
+})
+technicalMenu.addEventListener('keydown',event=>{
+ if(event.key==='Escape'&&technicalMenu.open){
+   event.preventDefault()
+   technicalMenu.open=false
+   technicalLabel.focus()
+ }
+})
 const viewports=new Map()
 let mode='home',selected=-1,z=1,x=0,y=0,W,H,all=[],flowPath=null
 let tracking=true,latest=null,shown=null,inspected=null,branch=[]
@@ -313,6 +347,7 @@ function runControls(e,items,info){
  const state=q('#run-state')
  state.textContent=frozen?'Đã dừng':!tracking?'Đang xem lại':end?'Đã kết thúc':info.tone==='error'?'Có lỗi':start&&Date.now()-studioTime(group[0])<120000?'Đang chạy':'Gần nhất'
  state.className=end||!tracking||frozen?'muted':info.tone
+ state.dataset.live=String(state.textContent==='Đang chạy')
  q('#run-clock').textContent=elapsed!==null&&elapsed<86400?new Date(elapsed*1000).toISOString().slice(11,19):info.time||'—'
  const main=archived?.events.find(a=>a.document)||archived?.changes[0]||e
  q('#view-title').textContent=main?window.runTitle(main):project.root.split(/[\\/]/).at(-1)
@@ -325,7 +360,7 @@ function runControls(e,items,info){
    return
  }
  const outside=archived?.events.filter(a=>a.outside).length||0
- q('.status').textContent=archived?info.actor+' · '+(archived.events.length-outside)+' mốc trong dự án'+(outside?' · '+outside+' mốc ngoài dự án':''):info.actor+' · '+info.heading
+ q('.status').textContent=archived?info.actor+' · '+(archived.events.length-outside)+' mốc trong dự án'+(outside?' · '+outside+' mốc ngoài dự án':''):info.actor+' · '+group.filter(a=>!a.lifecycle).length+' hoạt động trong lượt'
  q('.status').title=info.text
 }
 function pauseTracking(){
@@ -333,8 +368,9 @@ function pauseTracking(){
  q('#track').click()
  if(tracking)selectedRun=null
 }
-q('#pause-flow').onclick=pauseTracking
+q('#pause-flow').onclick=()=>{if(q('#prefs').open)q('#prefs').close();pauseTracking()}
 q('#stop-flow').onclick=()=>{
+ if(q('#prefs').open)q('#prefs').close()
  if(frozen){pauseTracking();return}
  frozen=true;suspend();q('#run-state').textContent='Đã dừng'
 }
@@ -701,7 +737,7 @@ function explainStep(node,force=false){
 let archived=null,requestNumber=0
 function restoreLive(){
  ++requestNumber
- archived=null;selectedRun=null;frozen=false;layer=1;layerFocus=null;selectionPath=originEvent=null
+ archived=null;selectedRun=null;frozen=false;layer=0;layerFocus=null;selectionPath=originEvent=null
  q('.journal-head b').textContent='Nhật ký thực thi (Live)'
  if(held)stream=window.liveActivity(held)
  previous=''
@@ -759,7 +795,7 @@ function renderHistory(){
  for(const {id,event:e,stamp} of entries){
    const info=window.explainActivity(e)
    if(!query&&id!==selectedRun&&!list.classList.contains('expanded')&&e.lifecycle&&!e.failed&&entries.some(r=>!r.event.lifecycle))continue
-   if(![id,info.actor,info.heading,e.file].join(' ').toLowerCase().includes(query))continue
+   if(![id,window.runTitle(e),info.actor,info.heading,e.file].join(' ').toLowerCase().includes(query))continue
    const b=document.createElement('button')
    const title=document.createElement('b'),sub=document.createElement('small')
    const when=new Date(stamp*1000)
@@ -910,6 +946,7 @@ window.syncTrace=state=>{
  drawTrace()
  if(initial||!!wasSequence!==!!all[0]?.sequence)fit()
  else if(tracking&&all[0]?.sequence&&previousHeight!==H){
+   if(W*z<=f.clientWidth)x=(f.clientWidth-W*z)/2
    y=22+Math.max(0,(f.clientHeight-90-H*z)/2)
    render()
  }
@@ -1267,7 +1304,7 @@ let resizeFrame
 window.addEventListener('resize',()=>{
  cancelAnimationFrame(resizeFrame)
  resizeFrame=requestAnimationFrame(()=>{
-   if(mode!=='stream'||layer!==1||!all[0]?.event?.runtime)return
+   if(mode!=='stream'||layer!==1||!all[0]?.sequence)return
    drawTrace()
    x=(f.clientWidth-W*z)/2
    render()
@@ -1293,7 +1330,8 @@ function setInspector(open){
  preserveGraphCenter(()=>root.classList.toggle('inspector-open',open))
  if(mode==='stream'&&all[0]?.event?.runtime)displayLayer()
  const button=q('#toggle-inspector')
- button.title=open?'Thu gọn chi tiết':'Mở chi tiết'
+ button.title=open?'Đóng chi tiết lượt':'Mở chi tiết lượt'
+ button.textContent=button.title
  button.setAttribute('aria-label',button.title)
  button.setAttribute('aria-expanded',String(open))
 }
@@ -1306,6 +1344,7 @@ function setJournal(open){
  q('#return').setAttribute('aria-expanded',String(open))
 }
 q('#toggle-inspector').onclick=()=>{
+ if(q('#prefs').open)q('#prefs').close()
  const open=!root.classList.contains('inspector-open')
  if(open&&panel.hidden)explainStep(pinned,true)
  setInspector(open)
@@ -1316,10 +1355,71 @@ q('#close-journal').onclick=()=>{setJournal(false);q('#return').focus()}
 if(window.codeBranchDesktop){
  const toggle=q('#chat-toggle'),chat=q('#codex-chat'),messages=q('#chat-messages')
  const composer=q('#chat-composer'),input=q('#chat-text'),send=q('#chat-send'),feedback=q('#chat-status'),external=q('#chat-open-app')
- let thread=null,revision=0,timer,sending=false,rendered=''
- const sessions=q('#chat-session')
+ let thread=null,revision=0,timer,rendered='',history=[],blocked=true
+ const outgoing=new Map(),recovery=new Map()
+ const sessions=q('#chat-session'),model=q('#chat-model'),attach=q('#chat-attach'),chips=q('#chat-files')
+ const latestChat=document.createElement('button')
+ latestChat.type='button'
+ latestChat.textContent='↓ Tin mới nhất'
+ latestChat.className='chat-jump'
+ latestChat.hidden=true
+ composer.before(latestChat)
+ const atBottom=()=>messages.scrollHeight-messages.clientHeight-messages.scrollTop<36
+ messages.addEventListener('scroll',()=>{latestChat.hidden=atBottom()})
+ latestChat.onclick=()=>{messages.scrollTop=messages.scrollHeight;latestChat.hidden=true}
+ const drafts=new Map()
+ let sendError=''
+ const recover=document.createElement('button')
+ recover.type='button';recover.hidden=true;recover.textContent='Khôi phục tin trước'
+ feedback.after(recover)
+ recover.onclick=()=>{
+   const prior=recovery.get(thread)
+   if(!prior)return
+   if(input.value||files.length)recovery.set(thread,{text:input.value,files,model:model.value})
+   else recovery.delete(thread)
+   input.value=prior.text;files=prior.files;model.value=prior.model
+   recover.hidden=!recovery.has(thread);drawFiles();input.focus()
+ }
+ input.addEventListener('input',()=>{if(sendError){sendError='';feedback.textContent=''}})
+ let files=[],draftThread=null
+ function drawFiles(){
+   chips.replaceChildren()
+   for(const file of files){
+     const chip=document.createElement('button')
+     chip.type='button';chip.title=file;chip.textContent=file.split(/[\\/]/).pop()+' ×'
+     chip.onclick=()=>{files=files.filter(f=>f!==file);drawFiles()}
+     chips.append(chip)
+   }
+   q('#chat-mode').textContent=files.length?'Gửi đường dẫn cục bộ, không tải tệp lên.':''
+ }
+ model.onchange=drawFiles
+ attach.onclick=async()=>{
+   const id=draftThread
+   try{
+     const paths=await window.pywebview.api.chat_files()
+     if(id===draftThread){files=[...new Set([...files,...paths])];drawFiles()}
+   }catch{feedback.textContent='Không mở được trình chọn tệp.'}
+ }
+ const fitDraft=()=>{input.style.height='auto';input.style.height=Math.min(input.scrollHeight+2,Math.round(innerHeight*.2))+'px'}
+ input.addEventListener('input',fitDraft)
+ input.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229){e.preventDefault();if(!e.repeat)composer.requestSubmit()}}
+ function switchDraft(id){
+   if(id===draftThread)return
+   if(draftThread)drafts.set(draftThread,{text:input.value,files,model:model.value})
+   sendError=''
+   draftThread=id
+   const d=drafts.get(id)
+   input.value=d?.text||'';files=d?.files||[];model.value=d?.model||'';drawFiles()
+ }
+ drawFiles()
+ window.pywebview.api.chat_models().then(options=>{
+   for(const [id,name] of Object.entries(options))model.add(new Option(name,id))
+   if(!Object.keys(options).length)model.options[0].text='Model phiên · chưa tải được danh sách'
+ }).catch(()=>{model.options[0].text='Chưa tải được model'})
+
  sessions.onchange=()=>{
    clearTimeout(timer)
+   history=[];blocked=true;recover.hidden=true
    thread=sessions.value||null
    messages.replaceChildren()
    rendered=''
@@ -1339,6 +1439,7 @@ if(window.codeBranchDesktop){
    toggle.setAttribute('aria-expanded',String(open))
    if(!dock.hidden)showDockTab(open?1:0)
    if(open){
+     history=[];blocked=true;recover.hidden=true
      thread=null;rendered='';messages.replaceChildren();send.disabled=true;external.disabled=true
      feedback.textContent='Đang đọc cuộc trò chuyện…'
      sessions.hidden=true
@@ -1351,46 +1452,102 @@ if(window.codeBranchDesktop){
      })
      load(revision)
      input.focus()
+     requestAnimationFrame(fitDraft)
    }else toggle.focus()
  }
- async function load(version){
+ function renderChat(force=false){
+     const pending=outgoing.get(thread)
+     const conversation=pending&&!pending.seen?[...history,{role:'user',text:pending.payload,local:true}]:history
+     const key=JSON.stringify(conversation)
+     if(key===rendered)return
+     const follow=force||!rendered||atBottom()
+     const items=conversation.map(item=>{
+       const article=document.createElement('article'),name=document.createElement('b'),body=document.createElement('div')
+       article.className='chat-message '+item.role
+       name.textContent=item.local?'Bạn · Đang gửi…':item.pending?'Bạn · Đang chờ xử lý':item.role==='user'?'Bạn':'Codex'
+       body.className='chat-prose'
+       if(window.messageHtml)body.innerHTML=window.messageHtml(item.text)
+       else body.textContent=item.text
+       if(item.local||item.pending)article.append(name)
+       article.append(body)
+       if(item.role==='codex'){
+         const copy=document.createElement('button')
+         copy.type='button';copy.className='copy-response'
+         copy.title='Sao chép phản hồi';copy.setAttribute('aria-label',copy.title)
+         copy.textContent='Sao chép'
+         copy.onclick=async()=>{
+           try{await navigator.clipboard.writeText(item.text);copy.textContent='Đã sao chép'}
+           catch{copy.textContent='Không sao chép được'}
+           setTimeout(()=>{copy.textContent='Sao chép'},1500)
+         }
+         article.append(copy)
+       }
+       return article
+     })
+     let keep=0
+     while(keep<items.length&&messages.children[keep]?.isEqualNode(items[keep]))keep++
+     while(messages.children.length>keep)messages.lastElementChild.remove()
+     messages.append(...items.slice(keep))
+     if(follow)messages.scrollTop=messages.scrollHeight
+     latestChat.hidden=follow||atBottom()
+     rendered=key
+ }
+ const reconnect=q('#chat-reconnect')
+ reconnect.onclick=async()=>{
+   clearTimeout(timer)
+   reconnect.disabled=true
+   reconnect.setAttribute('aria-busy','true')
+   feedback.textContent='Đang kết nối lại…'
+   blocked=true;send.disabled=true
+   try{await load(++revision)}finally{
+     reconnect.disabled=false
+     reconnect.removeAttribute('aria-busy')
+   }
+ }
+ async function load(version,cursor=null,until=Date.now()+15000){
+   let delay=1200,next=null
    try{
-     const data=await window.pywebview.api.chat_history(thread)
+     const data=await window.pywebview.api.chat_history(thread,cursor)
+     if(data.cursor){
+       delay=40
+       next=data.cursor
+     }
+     if(data.unchanged)return
      if(version!==revision)return
      if(data.error){
        send.disabled=true
-       if(!sending)feedback.textContent=data.error
+       blocked=true;feedback.textContent=data.error
        return
      }
      thread=data.threadId
+     switchDraft(thread)
      const waiting=data.pending||[]
-     q('#chat-title').textContent=(data.imported?'Phiên nhập từ ngoài':'Codex')+' · '+thread.slice(-8)
-     external.disabled=false;send.disabled=sending||data.imported||waiting.length>0
+     q('#chat-title').textContent=data.imported?'Phiên nhập từ ngoài':'Codex'
+     q('#chat-title').title='Phiên '+thread.slice(-8)
+     if(sessions.options?.[0]&&!sessions.value)sessions.options[0].text='Phiên dự án · '+thread.slice(-8)
+     const sending=outgoing.get(thread)
+     blocked=!!data.imported||waiting.length>0||data.pending===null
+     external.disabled=false;send.disabled=!!sending||blocked
+     recover.hidden=!recovery.has(thread)
+     history=[...data.messages,...waiting]
+     if(sending){
+       if(data.messages.some(m=>m.role==='user'&&!sending.previous.has(m.id)&&m.text.trim()===sending.payload))sending.seen=true
+       feedback.textContent=sending.seen?'Codex đã nhận tin · Đang xử lý…':'Đang gửi…'
+     }
      if(!sending){
        input.disabled=data.imported
        feedback.textContent=waiting.length?'Còn '+waiting.length+' tin trong hàng đợi. Mở trong Codex để kiểm tra.':
-         data.imported?'Lịch sử nhập từ bên ngoài · Chỉ xem.':data.pending===null?'Không đọc được trạng thái hàng đợi.':''
+         data.imported?'Lịch sử nhập từ bên ngoài · Chỉ xem.':data.pending===null?'Không đọc được trạng thái hàng đợi.':sendError
      }
-     if(feedback.textContent==='Đang đọc cuộc trò chuyện…')feedback.textContent=''
-     const conversation=[...data.messages,...waiting]
-     const key=JSON.stringify(conversation)
-     if(key===rendered)return
-     const follow=!rendered||messages.scrollHeight-messages.clientHeight-messages.scrollTop<32
-     const items=conversation.map(item=>{
-       const article=document.createElement('article'),name=document.createElement('b'),body=document.createElement('p')
-       article.className='chat-message '+item.role
-       name.textContent=item.pending?'Bạn · Đang chờ xử lý':item.role==='user'?'Bạn':'Codex'
-       body.textContent=item.text
-       article.append(name,body)
-       return article
-     })
-     messages.replaceChildren(...items)
-     if(follow)messages.scrollTop=messages.scrollHeight
-     rendered=key
+     if(reconnect.disabled&&!feedback.textContent){
+       feedback.textContent='Đã đồng bộ phiên Codex'
+       setTimeout(()=>{if(feedback.textContent==='Đã đồng bộ phiên Codex')feedback.textContent=''},2200)
+     }
+     renderChat()
    }catch{
-     if(version===revision&&!sending)feedback.textContent='Không đọc được cuộc chat. Đang thử kết nối lại…'
+     if(version===revision&&!outgoing.has(thread))feedback.textContent='Không đọc được cuộc chat. Đang thử kết nối lại…'
    }finally{
-     if(version===revision)timer=setTimeout(()=>load(version),5000)
+     if(version===revision)timer=setTimeout(()=>Date.now()>until?load(version):load(version,next,until),delay)
    }
  }
  toggle.onclick=()=>setOpen(chat.hidden)
@@ -1400,31 +1557,43 @@ if(window.codeBranchDesktop){
  }
  composer.onsubmit=async event=>{
    event.preventDefault()
-   const message=input.value.trim(),version=revision
-   if(!message||!thread||sending||send.disabled)return
-   sending=true;sessions.disabled=true;send.disabled=true
-   feedback.textContent='Đang đưa tin nhắn vào hàng đợi…'
+   const message=input.value.trim(),id=thread
+   if(!message||!id||id!==draftThread)return
+   if(outgoing.has(id)){
+     feedback.textContent='Đang xử lý tin trước. Bản nháp mới chưa gửi.'
+     return
+   }
+   if(send.disabled||blocked)return
+   const draft={text:input.value,files:[...files],model:model.value}
+   const pending={previous:new Set(history.map(m=>m.id)),payload:message+(files.length?'\n\nTệp tham chiếu trên máy này:\n'+files.join('\n'):'')}
+   outgoing.set(id,pending)
+   drafts.delete(id)
+   send.disabled=true;sendError=''
+   input.value='';input.style.height='';files=[];drawFiles()
+   feedback.textContent='Đang gửi…'
+   renderChat(true);input.focus()
+   let result
    try{
-     const result=await window.pywebview.api.chat_send(thread,message)
-     if(result.queued&&input.value.trim()===message)input.value=''
-     if(version===revision){
-       if(result.queued){
-         const bubble=document.createElement('article')
-         bubble.className='chat-message user'
-         bubble.textContent='Bạn · Đang chờ xử lý\n'+message
-         messages.append(bubble)
-         messages.scrollTop=messages.scrollHeight
-         rendered=''
-         feedback.textContent=result.warning?'Đã xếp hàng nhưng Codex có cảnh báo. Mở phiên để kiểm tra.':'Đang kiểm tra hàng đợi…'
-         clearTimeout(timer)
-         load(++revision)
-       }else feedback.textContent=result.error
-     }
+     result=await window.pywebview.api.chat_send(id,message,draft.model,draft.files)
    }catch{
-     if(version===revision)feedback.textContent='Chưa xác nhận đã gửi. Kiểm tra trong Codex trước khi thử lại.'
-   }finally{
-     sending=false;sessions.disabled=false
-     if(version===revision)send.disabled=false
+     result={error:'Chưa xác nhận đã gửi. Kiểm tra trong Codex trước khi thử lại.'}
+   }
+   outgoing.delete(id)
+   const current=id===thread&&id===draftThread
+   if(!result?.completed&&!pending.seen){
+     if(id===draftThread&&!input.value&&!files.length){
+       input.value=draft.text;files=draft.files;model.value=draft.model;drawFiles()
+     }else recovery.set(id,draft)
+   }
+   if(!current||chat.hidden)return
+   recover.hidden=!recovery.has(id)
+   send.disabled=blocked
+   if(result?.completed){
+     feedback.textContent='Đang đồng bộ kết quả…'
+     clearTimeout(timer);load(++revision)
+   }else{
+     renderChat()
+     feedback.textContent=sendError=result?.error||'Chưa xác nhận được kết quả.'
    }
  }
  if(window.initialChat){window.initialChat=false;setOpen(true)}
@@ -1468,7 +1637,7 @@ document.addEventListener('keydown',e=>{
   if(e.key==='Escape'){
     drawer.hidden=true
     if(mode!=='stream')panel.hidden=true
-    else if(root.classList.contains('inspector-open')){setInspector(false);q('#toggle-inspector').focus()}
+    else if(root.classList.contains('inspector-open')){setInspector(false);q('#more-flow').focus()}
     input.blur()
   }
 })
@@ -1478,6 +1647,7 @@ document.addEventListener('pointerdown',e=>{
 q('#people').onclick=()=>q('#agents').showModal()
 root.querySelectorAll('[data-nav]').forEach(button=>button.onclick=()=>{
  const to=button.dataset.nav
+ if(to==='people')q('#prefs').close()
  q('#'+to).click()
 })
 q('#run-search').addEventListener('input',()=>{if(mode==='stream')renderHistory()})
@@ -1518,8 +1688,7 @@ function revealFile(path,fn){
 window.findFile=(path,name,owner)=>revealFile(path,name&&functionsByFile.get(path)?.find(n=>name===n.row[1]&&(owner===undefined||n.row[4]===owner)))
 function trackingUI(){
  q('.tracking').classList.toggle('paused',!tracking)
- q('#pause-flow').classList.toggle('paused',!tracking)
- q('#pause-flow').title=tracking?'Tạm dừng theo dõi':'Tiếp tục theo dõi'
+ q('#pause-flow').textContent=tracking?'Tạm dừng theo dõi':'Tiếp tục theo dõi'
  if(!tracking&&mode==='stream')q('#run-state').textContent=frozen?'Đã dừng':'Đang xem lại'
  q('#track').textContent=tracking?'Dừng tự chuyển':'Theo dõi tiếp'
  if(mode==='stream'){q('.tracking span').textContent=tracking?'Tự chuyển đến bước mới':'Đang xem thủ công';return}

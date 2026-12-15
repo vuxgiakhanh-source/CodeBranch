@@ -238,3 +238,21 @@ test('runtime selection shows only the active upload and keeps all calls availab
  assert.equal(calls[3].stageLabel,'Ghi danh sách học sinh')
  assert.ok(calls[3].y>calls[2].y&&calls[3].x===calls[2].x)
 })
+test('business labels distinguish root output, hidden values and missing evidence',()=>{
+ const call={runtime:true,fn:'python_contract',file:'evidence.py',id:'a',order:1,result:'dict · 5 phần tử'}
+ const child={...call,fn:'visit',id:'b',parentCall:'a',order:2,result:'None'}
+ const [g]=executionGroups([call,child])
+ assert.equal(g.steps[0].label,'Duyệt cây cú pháp')
+ assert.equal(g.outcome,'Trả về 5 phần tử')
+ for(const [result,label] of [['None','Trả về None'],['•••','Đã trả về'],[undefined,'Chưa ghi nhận đầu ra']]){
+   assert.equal(executionGroups([{...call,result}])[0].outcome,label)
+ }
+ assert.equal(executionGroups([{...call,failed:true}])[0].outcome,'Có ngoại lệ')
+})
+test('compact JavaScript steps stay within one task and expand without losing operations',()=>{
+ const events=Array.from({length:8},(_,i)=>({...call,id:'js'+i,time:i+1,task:i<3?'a':'b',run:'one',label:'Chạy tác vụ JavaScript',file:null,state:'Đã phản hồi',exit:0}))
+ const data={studio:true,agents:[agent],events,changes:[]}
+ const nodes=activityTree(data,1,new Map(),now)
+ assert.deepEqual(nodes.slice(1).map(n=>n.repeat),[3,5])
+ assert.equal(activityTree(data,1,new Map([[nodes[0].id+'/all',true]]),now).length,9)
+})

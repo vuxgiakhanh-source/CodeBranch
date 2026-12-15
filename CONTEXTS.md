@@ -1,5 +1,7 @@
 # Bối cảnh dự án CodeBranch
 
+<!-- 15/12/2026: Đã đối chiếu mục tiêu bốn tầng với bàn giao chuyển máy để giải thích sản phẩm. Chỉ cập nhật tài liệu, chưa chạy ứng dụng. Phần tích hợp còn mở ở mục Chuyển máy. -->
+
 CodeBranch là ứng dụng Windows giúp kỹ sư theo dõi hoạt động AI, xem thay đổi mã và lần theo quá trình thực thi. Thư mục phát triển trên máy này là `D:\CodeBranch`. Quy ước làm việc và lệnh kiểm tra nằm trong [AGENTS.md](AGENTS.md).
 
 ## Định hướng đã thống nhất ngày 15/12/2026
@@ -151,3 +153,77 @@ Với hoạt động AI, chỉ hiện yêu cầu khi tìm thấy tin nhắn cùn
 ## 15/12/2026 — Chuyển máy
 Chuẩn bị Git nhánh main cho vuxgiakhanh-source/CodeBranch. Xem README.md để cài và chạy. Bỏ qua môi trường, upstream, bản đóng gói và dữ liệu cục bộ. Đã đạt 25 test Node và 20 test Python.
 Tạm dừng nâng cấp Kiến trúc và Mã nguồn theo yêu cầu chuyển máy. structure.py và server.py phân tích route, ORM và phụ thuộc. desktop.py và run_history.py bổ sung truy vấn phiên bản và dòng nguồn. explore.mjs có mô hình đồ thị và so sánh mã. app.js chỉnh zoom và giảm hiển thị trùng. Còn nối các phần này và highlight.js vào engineering.jsx, kiểm tra đồng bộ lựa chọn, zoom bốn tầng và mở lại luồng Excel khi có dữ liệu. Chưa kiểm chứng giao diện mới.
+
+## 15/12/2026 — Dùng thử trên máy mới
+Tạo .venv, cài pywebview, mở desktop.py từ nguồn. Hai test_forwarding và test_missing_or_private_default đạt, bản ghi Đọc chữ ký hàm Python có 3 lượt, 20 lời gọi. Lượt 1 giữ visit #2 qua bốn tầng tới evidence.py dòng 105 và quay về, nhưng bộ lọc về Tất cả. Lượt 2 trả None. Kiến trúc hiện hai thẻ reference giống nhau. Hoạt động AI nhiều nhãn chung. Đề xuất giữ lọc, nêu kết quả từng nhánh và phân biệt lời gọi lặp. Chỉ đánh giá, chưa sửa ứng dụng, chưa thử Excel, bản đóng gói hay diff liên kết AI.
+
+## 15/12/2026 — Nghiệp vụ và Chat thu gọn
+- activity.mjs, flow.jsx, engineering.jsx, flow-theme.css và build-flow.cjs. Tách tên diễn giải khỏi hàm, hiển thị kết quả gốc theo nhánh, giữ lọc theo bản ghi, thêm số lời gọi và tô màu Python. Đã build lại bundle và thông báo giấy phép. Chưa suy ra điều kiện rẽ nhánh từ kết quả.
+- index.html, app.js, desktop.py và codex_chat.py. Chat hai dòng, nháp theo phiên, tham chiếu đường dẫn tệp cục bộ. Model phiên dùng queue, chọn model riêng dùng exec resume trực tiếp sau kiểm tra lịch sử và hàng chờ. Đã đọc 9 model và kiểm tra đúng phiên trên UI. Chưa gửi tin, chưa thử hộp chọn tệp thật.
+- Qua node --check, 26 test JS và 22 test Python gồm activity.test.mjs, test_chat_selection.py với gửi giả lập. Smoke trên CodeBranch dừng vì chỉ có 2 thẻ trong khung, bài thử yêu cầu trên 2 và có nhánh hai bên. Chạy lại với dự án tạm 4 thư mục đạt OK lúc 20:13:54. Bản nguồn lọc 17/1/2 lời gọi, qua 4 tầng và trở lại vẫn giữ lượt 1, visit #2 dòng 105. Chưa kiểm tra bản đóng gói, Excel, nhóm thao tác AI và đồ thị ảnh hưởng đầy đủ.
+
+## 15/12/2026 — Chat và công việc hiện tại
+- codex_chat.py, desktop.py và app.js theo dõi thay đổi nhật ký đúng phiên và ID hàng chờ mỗi 150 ms khi chờ, đọc lại lịch sử khi có thay đổi, có cơ chế đọc định kỳ dự phòng. Giữ vị trí đọc và thêm nút Tin mới nhất. Chỉ cập nhật theo tin đã ghi, chưa có dữ liệu từng chữ.
+- app.js, engineering.jsx và flow-theme.css mở Nghiệp vụ mặc định cho luồng trực tiếp. Hiện yêu cầu đầu và cập nhật AI cuối khớp mã lượt, thu chi tiết kỹ thuật. Đã build, kiểm tra cú pháp, đạt 26 test JS và 23 test Python gồm test_chat_selection. Trên bản nguồn đã thấy cùng cập nhật mới tự hiện trong Chat và Nghiệp vụ đúng phiên. Không gửi thử. Chưa đo độ trễ đầu cuối, chưa chạy lại smoke hoặc bản đóng gói. Còn cải thiện nhóm công việc và bằng chứng khi một tác vụ trải qua nhiều lượt chạy.
+
+## 15/12/2026 — Thu thanh bên và gửi trực tiếp
+- flow-theme.css và bundle đã build. Thanh thu gọn không chiếm cột 62 px. Đã mở, thu lại và kiểm tra giao diện bản nguồn khi Chat mở.
+- app.js và codex_chat.py dùng exec resume theo đúng phiên cả khi không chọn model. Nếu đang bận hoặc có tin chờ, giữ nháp và báo chưa gửi. Đối chiếu thêm sự kiện vòng đời vì lịch sử CLI có thể báo interrupted khi phiên desktop vẫn chạy. Không tự xử lý tin chờ.
+- node --check app.js và 3 test_chat_selection đạt. Kiểm thử gửi bằng mock, chưa gửi thật khi đóng Codex, chưa chạy lại smoke hay thử bản đóng gói.
+
+## 15/12/2026 — Phản hồi khi nhấn Enter
+app.js hiển thị tin cục bộ ngay với trạng thái đang gửi, giữ ô soạn cho nháp mới, đối chiếu tin mới theo phiên và giữ tin lỗi để khôi phục. codex_chat.py chỉnh thông báo bận. Đã qua node --check app.js, 3 test_chat_selection và 6 điều kiện WebView giả lập trong check_chat_ui.py. Mở đúng phiên trên bản nguồn. Chưa gửi tin thật, chưa đo độ trễ phản hồi Codex. Không tự gửi nháp thứ hai khi lượt trước đang chạy.
+
+## 15/12/2026 — Đóng Codex Desktop
+Đối chiếu codex_chat.py, trợ giúp CLI và tài liệu Codex. CodeBranch gọi exec resume theo mã phiên khi rảnh. Chưa đóng Desktop hay gửi thật, chưa xác nhận quyền ghi và công cụ của lượt CLI. Chỉ sửa tài liệu.
+
+## 15/12/2026 — Khôi phục sơ đồ mặc định
+app.js mở Thực thi khi khởi động và trở về Luồng AI trực tiếp. Giữ tóm tắt tại Nghiệp vụ. Đã mở sơ đồ ở cửa sổ bản nguồn hiện có, thu bảng chi tiết, giữ Chat. Qua kiểm tra cú pháp và 26 test JS. Chưa khởi động lại sau đổi mặc định.
+
+## 15/12/2026 — Sơ đồ công việc và Chat
+Cài frontend-design và web-design-guidelines vào Codex cá nhân. engineering.jsx, flow-theme.css, index.html và app.js hiển thị yêu cầu gần nhất cùng lượt, các nhóm hoạt động và cập nhật sau yêu cầu. Nhánh chỉ phân loại sự kiện, chưa chứng minh quan hệ nhân quả. Agent nằm trong menu ba chấm. chat-view.mjs dùng markdown-it, tắt HTML và tải ảnh ngoài, thay phần mô tả tệp bằng nhãn. Cập nhật package, build-flow.cjs và bundle.
+Đã build, kiểm tra app.js, qua 29 test JS gồm chat-view.test.mjs, 3 test Chat Python và 6 điều kiện WebView giả lập. Đối chiếu 4 tin có 6 ảnh, đã ẩn phần bao và giữ nhãn. Đã khởi động lại bản nguồn, xem Thực thi mặc định, Nghiệp vụ với Chat và menu phụ. Chưa thử bản đóng gói, màn hình hẹp hoặc gửi thật. Chưa có ảnh thu nhỏ hay mở liên kết trong Chat.
+
+## 15/12/2026 — Giao diện Studio
+studio.css nhập từ flow.jsx. Đồng bộ màu, biểu tượng, sơ đồ, Chat, tìm hàm và tô màu mã. Gom thao tác JavaScript thành công liên tiếp cùng phạm vi, cho mở lại. Tìm lịch sử theo cả tiêu đề hiển thị.
+Build, kiểm tra cú pháp, 30 test JS, 23 test Python, 6 kiểm tra Chat giả lập và smoke desktop dự án mẫu đều qua. Sau sửa tìm kiếm đã thử “chữ ký” và chuyển bốn tầng trên bản nguồn, giữ Lượt 1, visit #2 dòng 105. Đã xem ở hai chiều rộng và mở lại luồng AI cạnh Chat. Cửa sổ thấp có thể cần kéo sơ đồ xem bước cuối. Chưa gửi thật hay thử bản đóng gói.
+<!-- 15/12/2026 Tổng quan dự án. Đã đọc bàn giao Studio và git status, chỉ cập nhật CONTEXTS.md và AGENTS.md. Chưa chạy lại ứng dụng. Còn mở việc xác minh đồng bộ thời gian thực. -->
+<!-- 15/12/2026 Đánh giá hiện trạng. Đối chiếu activity.mjs và app.js, chạy lại 30 test JS và 20 test contract/runtime/server đều qua. Chỉ sửa tài liệu. Chưa đo 3/10/30 giây, thử hai AI thật hoặc bản đóng gói. -->
+<!-- 15/12/2026 Người dùng báo Chat không hoạt động và vai trò bốn tầng chưa rõ. Ngoài sandbox, cầu nối Python thấy 2 phiên dự án, 9 model, đọc được lịch sử và trạng thái hàng chờ một phiên. 3 test Chat qua. Chưa xác định lỗi giao diện hay gửi nhận, chưa gửi thử. Đề xuất dùng cùng một ví dụ xuyên bốn tầng. -->
+<!-- 15/12/2026 Đề xuất bốn góc nhìn cùng bước Gửi tin. Minh họa theo mã hiện tại và test_model giả lập đã chạy đạt, cú pháp JS đạt. Chưa thử giao diện, chưa xác định nguyên nhân lỗi thực tế. Chỉ sửa tài liệu trong dự án. -->
+
+## 15/12/2026 — Gửi thật và sơ đồ Nghiệp vụ
+Theo yêu cầu đã gửi một tin từ ô soạn WebView tách riêng qua DesktopAPI và Codex CLI thật trong dự án tạm. Tin hiện ngay, giao diện xác nhận nhận sau 3,98 giây và hiện CB-1157 sau 5,75 giây. Một lần đo, chưa phải phát từng token. Không thử gửi vào phiên người dùng đang bận. Kết nối lại đọc lại lịch sử đúng phiên, không gửi lại. Bản nguồn mở phiên khác theo nhật ký dự án, đã bấm và thấy báo đồng bộ. Cần kiểm tra chọn phiên khi có nhiều AI.
+Mặc định trực tiếp chuyển sang Nghiệp vụ. Dòng “Luồng dự kiến · A → B” của AI sau yêu cầu mới nhất cùng lượt tạo các bước dự kiến. Tách thay đổi, kiểm thử, lỗi khỏi luồng dự kiến. Chưa tự dựng luồng từ mã hoặc chứng minh từng bước. Đã build, kiểm tra cú pháp, qua 31 test JS, 3 test Python Chat và 7 điều kiện WebView. Đã xem giao diện khi thiếu dữ liệu. Chưa thử Vision LMS, bản đóng gói hoặc đo lặp.
+
+## 15/12/2026 — Luồng từ mã Vision LMS
+business.cjs đọc Git và Tree-sitter, business.jsx vẽ sơ đồ tư duy trong canvas, desktop.py cung cấp business_flows và --business. Đã nối index.html, app.js, flow.jsx, studio.css, CodeBranch.spec và build. engineering.jsx rút gọn yêu cầu, tách tệp xem, sửa, kiểm thử và lỗi. Chat giữ riêng bên phải.
+Kiểm tra trên bản nguồn với --project D:\vision-education-lms --business --chat. DesktopAPI từ chối sai dự án, nhận diện GET /me, PUT /change-password và POST /login. Đối chiếu bd9446d với cha, tên mẫu đổi sang hồ sơ. Xác nhận dòng 23, 24, 25, 33, 45 và meService.ts dòng 6, bốn biến mock. Đã xem sơ đồ, bấm nhánh lỗi, kiểm tra Git Vision sạch, 31 test JS và 7 điều kiện Chat giả lập đạt. Chưa có phiên Codex cho Vision nên không gửi được tại đó.
+Giới hạn phân tích tĩnh bản Git mới nhất sửa từng tệp, tối đa 55 tệp TSX/JSX, mẫu try/catch một await gọi dịch vụ nhập tương đối. Không chứng minh tác giả AI, không chạy LMS. Chưa thử đóng gói, chưa nối lựa chọn bản đồ Git qua bốn tầng hay cập nhật bản làm việc theo thời gian thực.
+
+## 15/12/2026 — Gộp luồng AI và mã
+Bỏ mục Luồng từ mã riêng. flow.jsx và business.jsx hiển thị sơ đồ ở Luồng AI → Nghiệp vụ, giữ Chat, chọn tự động hoặc ghim chức năng. business.cjs đọc bản làm việc TSX/JSX và import tương đối, tối đa 55 tệp đầu vào, 80 tệp phụ thuộc mỗi luồng. desktop.py kiểm tra thay đổi theo chu kỳ, flow-work.mjs lọc theo tác vụ, lượt, agent và đường dẫn, yêu cầu đúng SHA-256 cho thay đổi đã lưu. Mới so với HEAD không chứng minh AI tạo tệp.
+Đã build, kiểm tra app.js, qua 33 test JS và 17 test Python gồm test_business.py trên Git tạm với thêm và gỡ import, bỏ qua tệp rời. Đã xem bản nguồn Vision LMS với Chat, Git LMS sạch. Không có phiên AI LMS, chưa thử nhiều AI thật hoặc bản đóng gói. Chưa hỗ trợ mọi kiểu import và luồng, chưa bảo đảm liên kết bốn tầng khi thiếu bản ghi. Thử tiếp trên phiên có sự kiện thật.
+
+## 15/12/2026 — Lượt sửa thật hồ sơ Vision LMS
+Theo yêu cầu đã chạy phiên Codex riêng tại Vision LMS, lần đầu lỗi khởi tạo môi trường, tiếp tục cùng phiên thành công. StudentDashboardPage.tsx hiện lỗi và Thử lại, bỏ qua kết quả muộn, meService.ts giới hạn 10 giây. Không commit. Đã quan sát trên bản nguồn CodeBranch nhãn yêu cầu đọc rồi đã lưu trên trang và dịch vụ khi đang chạy, Chat nhận cập nhật. Sau mở lại chỉ hiện yêu cầu sửa từ lịch sử. Cần kiểm tra lưu bằng chứng phiên bản qua khởi động lại.
+business.cjs và business.jsx nhận diện trạng thái lỗi, nút thử lại nối với useEffect, timeout và so sánh HEAD. Đã build và xem vòng lặp trên bản nguồn mới, qua 33 test JS và test_business. Phiên LMS báo build và ESLint hai tệp đạt, git diff --check đạt. Trong WebView cô lập với adapter Axios giả lập và tắt interceptor yêu cầu, đã thấy lỗi, bấm thử lại và thấy tên đúng sau lần gọi thứ hai. Chưa thử backend thật, đo độ trễ hay bản đóng gói.
+15/12/2026 mở lại bản nguồn Vision LMS, xác nhận sơ đồ hồ sơ, vòng Thử lại và Chat cùng hiển thị. Không chạy lại kiểm thử.
+
+## 15/12/2026 — Sơ đồ tư duy trang học sinh
+business.cjs đọc thuộc tính JSX truyền biến mock và trường được dùng trong thành phần. page-map.jsx, business.jsx, studio.css hiển thị năm nhánh màu, cho thu mở và ẩn bảng Chi tiết mặc định. Nhãn tiếng Việt dùng ánh xạ cho các thành phần đã biết. Đã build, qua 33 test JS và test_business. Xem bản nguồn Vision LMS với Chat, chọn Hạn nộp bài đối chiếu dòng 84 và 63 rồi đóng chi tiết, bật lại theo dõi. Cửa sổ nhỏ có thể cần cuộn. Chưa thử bản đóng gói hoặc mọi loại thành phần.
+
+## 15/12/2026 — Kéo nút và xem chi tiết nhánh
+page-map.jsx cho kéo từng nút và cập nhật đường nối, có đặt lại bố cục. Vị trí giữ trong lúc xem sơ đồ. business.cjs và business.jsx hiện props, lời gọi, đối số, dòng mã và tệp liên quan theo bước. Đây là phân tích tĩnh, lời gọi trong thành phần không khẳng định đã chạy. Đã build, qua 33 test JS và test_business. Thử kéo Lịch học và xem props cùng lời gọi trong Việc cần làm trên Vision LMS. Chưa thử bản đóng gói.
+
+## 15/12/2026 — Sơ đồ tuần tự
+sequence-map.jsx và business.jsx thêm lựa chọn Tổng quan hoặc Tuần tự trong Nghiệp vụ. Dùng dữ liệu phân tích tĩnh hiện có cho giao diện, dịch vụ, API và các nhánh. Bấm bước mở chi tiết đang có. studio.css tạo đường sống, mũi tên phản hồi nét đứt và khung phân nhánh. Giữ ba tầng truy sâu và Chat. Qua npm run build và 33 test JS. Đã mở bản nguồn Vision LMS, thấy hai nhánh và Thử lại, bấm GET /me đối chiếu timeout trong meService.ts dòng 6. Chưa kiểm tra bản đóng gói hoặc giao dịch API thực.
+
+## 15/12/2026 — Thu gọn điều hướng sơ đồ
+index.html, app.js và studio.css gom Thực thi, Kiến trúc, Mã nguồn vào Xem sâu. Giữ tên tầng đang xem trên nút, đóng khi chọn, bấm ra ngoài hoặc nhấn Escape. Dải trạng thái rút ngắn khi thiếu chỗ. business.jsx chuyển Tổng quan và Tuần tự lên cạnh bộ chọn chức năng. Build, node --check app.js và 33 test JS đạt. Trên bản nguồn Vision LMS đã mở menu, chọn Mã nguồn, quay lại Nghiệp vụ và chọn Tuần tự với Chat bên phải. Chưa thử bản đóng gói.
+
+## 15/12/2026 — Bảng chi tiết và hoạt ảnh AI
+business.jsx, app.js và studio.css tách vùng cuộn sơ đồ với bảng chi tiết, chỉ zoom sơ đồ. Giữ tên bước trong tiêu đề và cuộn tối thiểu nếu nút bị khuất. page-map.jsx và sequence-map.jsx đánh dấu tệp có hoạt động AI đang diễn ra, riêng Tổng quan có đường nối chạy nét. Tôn trọng giảm chuyển động. Nút minh họa chạy trên tệp dịch vụ với nhãn Minh họa. Đã build, kiểm tra cú pháp và qua 33 test JS. Đã đối chiếu bảng Kết quả học tập ở zoom 70% và bật minh họa trên hai kiểu sơ đồ trong CodeBranch Vision LMS. Chưa quan sát chuyển trạng thái trên phiên AI thật trong lượt này hoặc thử bản đóng gói.
+
+## 15/12/2026 — Thanh zoom và nhóm điều khiển
+index.html, app.js và studio.css thêm thanh trượt 50–250% trong nhóm zoom các tầng dùng detail-zoom, đồng bộ nút trừ, cộng và về 100%. Các nút chi tiết lượt, theo dõi và ngừng cập nhật chuyển vào Tùy chọn với nhãn chữ. page-map.jsx hiện nhãn Đặt lại bố cục. Đã build, node --check app.js và 33 test JS đạt. Đã kéo từ 100% về 70% trong CodeBranch Vision LMS, mở Tùy chọn kiểm tra nhãn và đóng lại. Chưa kiểm tra bản đóng gói.

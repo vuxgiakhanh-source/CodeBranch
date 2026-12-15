@@ -8,12 +8,16 @@ const modules = new Set()
 for(const file of Object.keys(result.metafile.inputs)){
   if(!file.startsWith('node_modules/'))continue
   let dir=path.dirname(file)
-  while(dir!=='.' && !fs.existsSync(path.join(dir,'package.json')))dir=path.dirname(dir)
+  while(dir!=='.'){
+    const manifest=path.join(dir,'package.json')
+    if(fs.existsSync(manifest)&&JSON.parse(fs.readFileSync(manifest,'utf8')).name)break
+    dir=path.dirname(dir)
+  }
   if(dir!=='.')modules.add(dir)
 }
 let notices = fs.readFileSync('agentflow-notice.txt','utf8')
 for(const dir of [...modules].sort()){
-  const license=fs.readdirSync(dir).find(name=>/^licen[cs]e(\.(md|txt))?$/i.test(name))
+  const license=fs.readdirSync(dir).find(name=>/^licen[cs]e(?:-mit)?(\.(md|txt))?$/i.test(name))
   if(!license)throw new Error('Missing license: '+dir)
   const {name,version}=JSON.parse(fs.readFileSync(path.join(dir,'package.json')))
   notices+='\n\n'+name+' '+version+'\n'+fs.readFileSync(path.join(dir,license),'utf8')

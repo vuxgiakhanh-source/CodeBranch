@@ -8,7 +8,7 @@ import traceback
 from pathlib import Path
 
 import server
-from codex_chat import queue_message, read_chat, project_threads
+from codex_chat import send_selection, available_models, watch_chat, project_threads
 
 
 def page():
@@ -36,6 +36,38 @@ def page():
 
 
 class DesktopAPI:
+    def business_flows(self, project, previous=None):
+        import json, subprocess
+        state = server.snapshot
+        if not state or state['project']['key'] != project:
+            return {'error': 'Dự án đã thay đổi. Hãy mở lại sơ đồ.'}
+        try:
+            import hashlib
+            base = Path(state['project']['root'])
+            def git(*args):
+                return subprocess.run(['git', *args], cwd=base, capture_output=True,
+                    creationflags=subprocess.CREATE_NO_WINDOW, timeout=6, check=True).stdout
+            files = git('ls-files','-z','--cached','--others','--exclude-standard','--','*.tsx','*.jsx','*.ts','*.js')
+            if not files:
+                return {'flows': []}
+            stamp = hashlib.sha256(git('rev-parse','HEAD') + files)
+            for entry in files.split(b'\0'):
+                if entry:
+                    try:
+                        stat = (base / os.fsdecode(entry)).stat()
+                        stamp.update(f'{stat.st_mtime_ns}:{stat.st_size};'.encode())
+                    except OSError:
+                        stamp.update(b'missing')
+            version = stamp.hexdigest()
+            if previous == version:
+                return {'unchanged': True}
+            result = subprocess.run(['node', str(server.HOME / 'business.cjs')],
+                cwd=state['project']['root'], capture_output=True, timeout=45,
+                creationflags=subprocess.CREATE_NO_WINDOW, check=True)
+            return {'flows': json.loads(result.stdout), 'version': version}
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return {'error': 'Không đọc được mã. Kiểm tra Git, Node.js và lịch sử dự án.'}
+
     def sidebar_width(self, width=None):
         path = storage / 'sidebar-width.txt'
         try:
@@ -111,7 +143,7 @@ class DesktopAPI:
         snapshot = server.snapshot
         return project_threads(snapshot['project']['root'])
 
-    def chat_history(self, expected=None):
+    def chat_history(self, expected=None, cursor=None):
         snapshot = server.snapshot
         thread = snapshot.get('chatThread')
         if expected and expected in project_threads(snapshot['project']['root']):
@@ -120,13 +152,24 @@ class DesktopAPI:
             return {'error': 'Chưa nhận diện được phiên Codex của dự án này.'}
         if expected and expected != thread:
             return {'error': 'Dự án đã chuyển sang phiên Codex khác. Mở lại bảng Chat để xem phiên mới.'}
-        return read_chat(snapshot['project']['root'], thread)
+        return watch_chat(snapshot['project']['root'], thread, cursor)
 
-    def chat_send(self, thread, message):
+    def chat_models(self):
+        return available_models(server.snapshot['project']['root'])
+
+    def chat_files(self):
+        paths = window.create_file_dialog(webview.FileDialog.OPEN, allow_multiple=True)
+        return list(paths or [])
+
+    def chat_send(self, thread, message, model='', files=None):
         snapshot = server.snapshot
         if not thread or (thread != snapshot.get('chatThread') and thread not in project_threads(snapshot['project']['root'])):
             return {'error': 'Phiên Codex đã thay đổi. Mở lại bảng Chat trước khi gửi.'}
-        return queue_message(snapshot['project']['root'], thread, message)
+        if not re.fullmatch(r'[0-9a-fA-F-]{36}',thread) or not isinstance(model,str):
+            return {'error':'Phiên hoặc model không hợp lệ.'}
+        if files and any(not isinstance(f,str) or not Path(f).is_absolute() or not Path(f).is_file() for f in files):
+            return {'error':'Một tệp đã chọn không còn khả dụng.'}
+        return send_selection(snapshot['project']['root'], thread, message, model, files)
 
     def chat_open(self, thread):
         snapshot = server.snapshot

@@ -11,7 +11,7 @@ import threading
 import time
 
 
-def _history(codex, root, thread_id):
+def _history(codex, root, thread_id, models=False):
     with subprocess.Popen(
         [codex, 'app-server'], cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL, text=True, encoding='utf-8',
@@ -57,6 +57,9 @@ def _history(codex, root, thread_id):
             send('initialize', {'clientInfo': {'name': 'codebranch', 'title': 'CodeBranch', 'version': '0.1.0'}}, 0)
             receive(0)
             send('initialized', {})
+            if models:
+                send('model/list', {'limit': 100}, 1)
+                return {m['model']: m.get('displayName') or m['model'] for m in receive(1)['data'] if not m.get('hidden')}
             send('thread/turns/list', {'threadId': thread_id, 'limit': 12, 'sortDirection': 'desc', 'itemsView': 'full'}, 1)
             return receive(1)['data']
         finally:
@@ -117,30 +120,6 @@ def read_chat(root, thread_id):
         return {'error': 'Không đọc được chat từ Codex. Bạn có thể mở cuộc trò chuyện trong ứng dụng Codex.'}
 
 
-def queue_message(root, thread_id, message):
-    codex = shutil.which('codex')
-    if not codex:
-        return {'error': 'Không tìm thấy Codex CLI trên máy.'}
-    if not isinstance(message, str) or not message.strip() or len(message) > 4000 or '\0' in message:
-        return {'error': 'Nhập tin nhắn từ 1 đến 4.000 ký tự.'}
-    pending = pending_messages(thread_id)
-    if pending:
-        return {'error': 'Đã có tin chờ xử lý. Mở phiên trong Codex để kiểm tra trước khi gửi thêm.'}
-    try:
-        completed = subprocess.run(
-            [codex, 'queue', '--resume', '--thread', thread_id, '--message='+message], cwd=root,
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-            timeout=12, creationflags=subprocess.CREATE_NO_WINDOW,
-        )
-    except subprocess.TimeoutExpired:
-        return {'error': 'Chưa xác nhận tin đã vào hàng đợi. Hãy kiểm tra trong Codex trước khi gửi lại.'}
-    except OSError:
-        return {'error': 'Không chạy được Codex CLI.'}
-    if completed.returncode != 0:
-        return {'error': 'Codex chưa nhận tin nhắn. Thử mở cuộc chat trong Codex rồi gửi lại.'}
-    return {'queued': True, 'warning': bool(completed.stderr)}
-
-
 def project_threads(root):
     path = Path(os.environ.get('CODEX_HOME') or Path.home()/'.codex') / 'state_5.sqlite'
     try:
@@ -154,3 +133,108 @@ def project_threads(root):
             db.close()
     except (sqlite3.Error, OSError):
         return {}
+
+
+def available_models(root):
+    try:
+        return _history(shutil.which('codex'), root, None, models=True)
+    except (OSError, RuntimeError, TypeError, KeyError, queue.Empty):
+        return {}
+
+
+def send_selection(root, thread, message, model, files):
+    if not isinstance(message, str) or not message.strip() or len(message)>4000 or '\0' in message:
+        return {'error': 'Nhập tin nhắn từ 1 đến 4.000 ký tự.'}
+    if files:
+        message += '\n\nTệp tham chiếu trên máy này:\n' + '\n'.join(str(f) for f in files)
+    codex = shutil.which('codex')
+    if not codex:
+        return {'error':'Không tìm thấy Codex CLI trên máy.'}
+    if model and model not in available_models(root):
+        return {'error': 'Model không còn khả dụng. Mở lại Chat để cập nhật.'}
+    try:
+        turns = _history(codex, root, thread)
+        if active_turn(thread):
+            return {'error':'Codex đang xử lý lượt trước. Tin chưa gửi, đã giữ bản nháp.'}
+        if not turns or turns[0].get('status') not in ('completed','interrupted','failed') or pending_messages(thread) != []:
+            return {'error': 'Phiên đang bận hoặc chưa xác minh được hàng đợi. Hãy kiểm tra trong Codex.'}
+        if any(i.get('text','').strip()=='<EXTERNAL SESSION IMPORTED>' for t in turns for i in t['items']):
+            return {'error': 'Phiên nhập từ ngoài chỉ cho phép đọc.'}
+        result = subprocess.run([codex,'exec','resume',*(['--model',model] if model else []),thread,'-'],
+            input=message.encode('utf-8'), cwd=root, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+        if result.returncode == 0:
+            return {'completed': True}
+    except (OSError,RuntimeError,queue.Empty,KeyError):
+        pass
+    return {'error': 'Chưa xác nhận được kết quả. Kiểm tra phiên trong Codex trước khi gửi lại.'}
+
+
+def chat_cursor(thread):
+    # Capture the position BEFORE reading history so concurrent writes are seen.
+    home = Path(os.environ.get('CODEX_HOME') or Path.home()/'.codex')
+    try:
+        db = sqlite3.connect((home/'state_5.sqlite').resolve().as_uri()+'?mode=ro', uri=True, timeout=.15)
+        try:
+            row = db.execute('SELECT rollout_path FROM threads WHERE id=?', (thread,)).fetchone()
+        finally:
+            db.close()
+        if not row or not row[0]:
+            return None
+        path = Path(row[0])
+        if path.suffix != '.jsonl' or not path.stem.endswith('-'+thread):
+            return None
+        return path
+    except (sqlite3.Error, OSError):
+        return None
+
+
+def active_turn(thread):
+    # A separate CLI reader can report "interrupted" for a live desktop turn.
+    path = chat_cursor(thread)
+    if not path:
+        return False
+    with path.open('rb') as stream:
+        stream.seek(0,2)
+        end=stream.tell()
+        tail=b''
+        while end:
+            start=max(0,end-65536)
+            stream.seek(start)
+            rows=(stream.read(end-start)+tail).split(b'\n')
+            tail=rows.pop(0) if start else b''
+            for line in reversed(rows):
+                if b'event_msg' not in line:
+                    continue
+                try:
+                    event=json.loads(line)
+                except (ValueError,UnicodeError):
+                    continue
+                if event.get('type')=='event_msg':
+                    kind=event.get('payload',{}).get('type')
+                    if kind in ('task_started','task_complete','turn_aborted'):
+                        return kind=='task_started'
+            end=start
+    return False
+
+
+def watch_chat(root, thread, previous=None):
+    path = chat_cursor(thread)
+    if not path:
+        return read_chat(root, thread)
+    try:
+        for attempt in range(16):
+            stat = path.stat()
+            pending = pending_messages(thread)
+            cursor = [str(stat.st_mtime_ns),stat.st_size,
+                      None if pending is None else [i['id'] for i in pending]]
+            if cursor != previous:
+                data = read_chat(root,thread)
+                if not data.get('error'):
+                    data['cursor'] = cursor
+                return data
+            if attempt < 15:
+                time.sleep(.15)
+        return dict(unchanged=True,threadId=thread,cursor=cursor)
+    except OSError:
+        return read_chat(root,thread)

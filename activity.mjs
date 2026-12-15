@@ -98,11 +98,30 @@ export function activityTree({agents,events,changes,session,studio,replay,viewpo
    const limit=compact?(folded&&own[0]?.lifecycle==='task_complete'?0:1):folded?1:level===2?6:3
    const highlights=replay&&level===1&&!folds.has(name)?keySteps(own):[]
    let visible=highlights.length?highlights:own.filter((e,i)=>node.errors.includes(e)||i<limit||(e.state==='Đã gọi'&&now-timeOf(e)<120000))
+   const repeats=new Map()
    if(sequence){
      const work=own.filter(e=>!e.lifecycle)
-     const chosen=new Set([...highlights,...work.slice(0,work.length<=5||!highlights.length?5:1),...node.errors,
+     // Fold only adjacent, successful tool records with an explicit common scope.
+     const compactWork=[]
+     let head=null
+     for(const entry of work){
+       const plain=entry.task&&entry.run&&!entry.ambiguous&&!entry.failed&&!entry.exit&&!entry.file&&!entry.test&&!entry.action&&!entry.patchFiles?.length&&entry.label==='Chạy tác vụ JavaScript'&&entry.state==='Đã phản hồi'
+       if(plain&&head&&head.task===entry.task&&head.run===entry.run){
+         repeats.set(head,(repeats.get(head)||1)+1)
+       }else{
+         head=plain?entry:null
+         compactWork.push(entry)
+       }
+     }
+     const chosen=new Set([...highlights,...compactWork.slice(0,work.length<=5||!highlights.length?5:1),...node.errors,
        ...work.filter(e=>e.patchFiles?.length>1)])
      if(selection)chosen.add(selection)
+     if(selection||highlights.length){
+       for(const [first,count] of repeats){
+         const i=work.indexOf(first)
+         if(work.slice(i+1,i+count).some(e=>chosen.has(e)))repeats.delete(first)
+       }
+     }
      node.expanded=folds.get(node.id+'/all')===true
      node.open=folds.get(name)!==true
      node.canExpand=node.open&&work.some(e=>!chosen.has(e))
@@ -124,6 +143,10 @@ export function activityTree({agents,events,changes,session,studio,replay,viewpo
        stamp:e.time,event:e,children:[],active:e.state==='Đã gọi'&&tone!=='idle'}
      if(sequence){
        step.number=++stepNumber
+       if(!node.expanded&&repeats.has(e)){
+         step.repeat=repeats.get(e)
+         step.label='Chạy JavaScript × '+step.repeat
+       }
        if(e.patchFiles?.length>1)step.label='Yêu cầu sửa '+e.patchFiles.length+' tệp'
        step.status=status
        step.subtitle=[stamp(e),e.patchFiles?.length>1?status:file&&!short.includes(file)?file:null].filter(Boolean).join(' · ')
@@ -134,7 +157,7 @@ export function activityTree({agents,events,changes,session,studio,replay,viewpo
    }
  }
  if(sequence){
-   return agentFlow(root,byName,folds)
+   return agentFlow(root,byName,folds,viewportWidth)
  }
  const nodes=[]
  let row=0
@@ -361,10 +384,11 @@ export function fileJourney(items,selected,archive){
 }
 
 // Each agent owns a lane. File branches describe one request, not extra commands.
-function agentFlow(root,byName,folds){
+function agentFlow(root,byName,folds,viewportWidth){
  const nodes=[]
  const fileWidth=226,filePitch=fileWidth+18
  const multi=byName.size>1
+ const cardWidth=multi?328:Math.max(318,Math.min(454,(viewportWidth||510)-56))
  function place(n,parent,cx,y,width){
    nodes.push({...n,parent,sequence:true,width,x:cx-width/2,y,
      classes:'trace sequence '+n.kind+(['agent','session'].includes(n.kind)?' top':''),
@@ -373,7 +397,7 @@ function agentFlow(root,byName,folds){
  function measure(agent){
    agent.steps=agent.children.filter(n=>n.event)
    agent.branches=agent.children.filter(n=>n.kind==='agent')
-   let width=multi?308:372
+   let width=cardWidth
    for(const step of agent.steps){
      const files=step.event.patchFiles||[]
      if(files.length<2)continue
@@ -387,7 +411,7 @@ function agentFlow(root,byName,folds){
  }
  function draw(agent,parent,left,y){
    const cx=left+agent.lane/2
-   place(agent,parent,left+agent.span/2,y,multi?308:372)
+   place(agent,parent,left+agent.span/2,y,cardWidth)
    let branchLeft=left+agent.lane
    for(const child of agent.branches){
      draw(child,agent.id,branchLeft,y+108)
@@ -396,7 +420,7 @@ function agentFlow(root,byName,folds){
    let sources=[agent.id]
    for(const step of agent.steps){
      y+=108
-     place({...step,sources},sources[0],cx,y,multi?308:372)
+     place({...step,sources},sources[0],cx,y,cardWidth)
      sources=[step.id]
      if(!step.fileBranch||!step.expanded)continue
      y+=108
@@ -469,6 +493,21 @@ function runtimeTree(items,folds,viewportWidth=1440,selection){
  return visible
 }
 
+function businessName(e,contract){
+ if(contract&&e.fn==='python_contract')return 'Đọc chữ ký hàm Python'
+ if(contract&&e.fn==='visit')return 'Duyệt cây cú pháp'
+ const verbs={read:'Đọc',load:'Nạp',save:'Lưu',insert:'Thêm',validate:'Kiểm tra',parse:'Phân tích',create:'Tạo',update:'Cập nhật',delete:'Xóa',fetch:'Lấy',get:'Lấy',check:'Kiểm tra',process:'Xử lý',send:'Gửi',find:'Tìm',write:'Ghi',import:'Nhập',export:'Xuất'}
+ const nouns={user:'người dùng',users:'người dùng',students:'học sinh',data:'dữ liệu',file:'tệp',rows:'các dòng',email:'email'}
+ const [verb,...rest]=String(e.fn||'').replace(/([a-z])([A-Z])/g,'$1_$2').toLowerCase().split('_')
+ return Object.hasOwn(verbs,verb)&&rest.length?verbs[verb]+' '+rest.map(x=>Object.hasOwn(nouns,x)?nouns[x]:x).join(' '):'Gọi hàm '+e.fn
+}
+function recordedResult(e){
+ const result=String(e.result??'')
+ if(/^(None|null|true|false|-?[0-9]{1,9})$/i.test(result))return 'Trả về '+result
+ if(/^(dict|tuple|list|set) · [0-9]+ phần tử$/.test(result))return 'Trả về '+result.split(' · ')[1]
+ return result?'Đã trả về':'Chưa ghi nhận đầu ra'
+}
+
 // Group recorded calls by ancestry, preserving the order of independent roots.
 export function executionGroups(items){
  const calls=items.filter(e=>e.runtime).sort((a,b)=>a.order-b.order)
@@ -481,6 +520,8 @@ export function executionGroups(items){
  }
  for(const g of groups){
    g.excel=g.root.fn==='upload'&&g.root.file.endsWith('students/teacher/imports/router.py')
+   const contract=g.root.fn==='python_contract'&&g.root.file?.split('/').at(-1)==='evidence.py'
+   g.title=g.excel?'Nhận tệp Excel':businessName(g.root,contract)
    const process=g.calls.find(e=>e.fn==='process'&&e.parentCall===g.root.id)
    const stages=g.excel&&process?g.calls.filter(e=>e.parentCall===process.id&&['read_rows','validate','hash_password','insert'].includes(e.fn)):[]
    const visible=stages.length?stages:g.calls.filter(e=>e.parentCall===g.root.id)
@@ -491,12 +532,12 @@ export function executionGroups(items){
        last.calls.push(e)
        continue
      }
-     const label=stages.length?({read_rows:'Đọc dữ liệu Excel',validate:validations?'Kiểm tra lại trước khi lưu':'Kiểm tra dữ liệu',hash_password:'Băm mật khẩu ban đầu',insert:'Ghi danh sách học sinh'})[e.fn]:e.fn+'()'
+     const label=stages.length?({read_rows:'Đọc dữ liệu Excel',validate:validations?'Kiểm tra lại trước khi lưu':'Kiểm tra dữ liệu',hash_password:'Băm mật khẩu ban đầu',insert:'Ghi danh sách học sinh'})[e.fn]:businessName(e,contract)
      if(e.fn==='validate')validations++
      g.steps.push({event:e,label,calls:[e]})
    }
    g.outcome=g.calls.some(e=>e.failed)?'Có ngoại lệ':g.calls.some(e=>e.running)?'Đang chạy':
-     g.calls.some(e=>e.limited)?'Ghi chưa đủ':g.excel?(stages.some(e=>e.fn==='insert')?'Đã gọi hàm lưu':'Không thấy lời gọi lưu'):'Đã ghi nhận'
+     g.calls.some(e=>e.limited)?'Ghi chưa đủ':g.excel?(stages.some(e=>e.fn==='insert')?'Đã gọi hàm lưu':'Không thấy lời gọi lưu'):recordedResult(g.root)
  }
  return groups
 }
