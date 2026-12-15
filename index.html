@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="vi"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CodeBranch</title>
+<link rel="stylesheet" href="/flow.css">
+</head><body>
+<div id="mind" class="compact">
+<header>
+ <button id="collapse" title="Mở thanh bên" aria-label="Mở thanh bên" aria-controls="project-sidebar" aria-expanded="false"><i data-icon="PanelLeft"></i></button>
+ <b class="brand"><i data-icon="Layers"></i><span>CodeBranch<em>AI Flow Studio</em></span></b>
+ <nav class="primary">
+  <button data-nav="stream"><i data-icon="Workflow"></i>Luồng AI</button>
+  <button data-nav="home"><i data-icon="Network"></i>Dự án</button>
+  <button data-nav="people"><i data-icon="Bot"></i>Agent</button>
+ </nav>
+
+ <label class="search"><i data-icon="Search"></i><input placeholder="Tìm kiếm tệp, hàm, lượt chạy…" aria-label="Tìm hàm hoặc tệp"><kbd>Ctrl K</kbd></label>
+ <button id="alerts" aria-label="Xem lỗi" title="Xem lỗi"><i data-icon="Bell"></i></button>
+ <button id="chat-toggle" type="button" aria-expanded="false" aria-controls="codex-chat" hidden><i data-icon="MessageSquare"></i>Chat</button>
+ <button class="tag" aria-haspopup="dialog" title="Xem phiên và agent con">Đang kết nối</button>
+ <button id="help" title="Hướng dẫn" aria-label="Hướng dẫn" aria-haspopup="dialog">CB</button>
+</header>
+<dialog id="agents" aria-labelledby="agent-title">
+ <form method="dialog"><button aria-label="Đóng danh sách">×</button></form>
+ <h2 id="agent-title">Nguồn hoạt động AI</h2>
+ <p>Danh sách lấy từ nhật ký của phiên đang xem. Dấu › nối agent cha với agent con. Một agent có thể đã dừng.</p>
+ <ul></ul>
+</dialog>
+<dialog id="comparison" aria-labelledby="diff-title">
+ <form method="dialog"><button aria-label="Đóng so sánh">×</button></form>
+ <h2 id="diff-title">So sánh thay đổi</h2><p></p>
+ <div class="diff-toolbar"><b>Trước</b><b>Sau</b><span>Số dòng tính từ đầu hàm</span><button aria-pressed="false">Chỉ xem dòng thay đổi</button></div>
+ <div class="diff-body" tabindex="0"></div>
+</dialog>
+<dialog id="prefs">
+<form method="dialog"><button aria-label="Đóng">×</button></form><h2>Cài đặt hiển thị</h2>
+<label><input type="checkbox" id="motion" checked> Hiệu ứng trên sơ đồ</label>
+<label><input type="checkbox" id="mini" checked> Bản đồ thu nhỏ</label>
+<label><input type="checkbox" id="tools"> Hiện thanh chọn mức chi tiết</label>
+<label><input type="checkbox" id="all-sources"> Hiện tất cả nguồn AI trên sơ đồ trực tiếp</label>
+<p>Các nút tạm dừng và tiếp tục chỉ điều khiển màn hình theo dõi. AI vẫn làm việc.</p></dialog>
+<dialog id="runtime-help">
+ <form method="dialog"><button aria-label="Đóng">×</button></form>
+ <h2>Ghi luồng thực thi</h2>
+ <p>Chạy lệnh trong PowerShell với môi trường Python của dự án. Thay tên tệp bằng chương trình bạn muốn chạy.</p>
+ <label>Môi trường <select id="runtime-env"><option>Python</option><option>Node.js</option></select></label>
+ <p hidden id="runtime-sdk">Node.js chỉ ghi các hàm được bọc bằng trace_node.cjs. Xem ví dụ trong RUNTIME.md của CodeBranch.</p>
+ <label id="link-label" hidden><input type="checkbox" id="link-task"><span></span></label>
+ <label>Tệp chạy <input id="runtime-entry" value="main.py"></label>
+ <label>Bắt đầu từ hàm <input id="runtime-start" placeholder="Tùy chọn"></label>
+ <pre id="runtime-command"></pre>
+ <button id="runtime-copy">Sao chép lệnh</button>
+ <p>Mở lượt “Thực thi” trong lịch sử để xem các lời gọi. Mỗi lượt ghi tối đa 500 lời gọi trong dự án. Các chuỗi và đối tượng được ẩn. Số và thời gian có thể được lưu trên máy.</p>
+</dialog>
+<dialog id="guide"  aria-labelledby="guide-title">
+ <form method="dialog"><button aria-label="Đóng hướng dẫn">×</button></form>
+ <h2 id="guide-title">Bạn muốn xem gì?</h2>
+ <p>CodeBranch giúp bạn đọc mã và theo dõi thay đổi. Ứng dụng không sửa tệp hay tự chạy kiểm thử.</p>
+ <p class="legend"><span>Đọc / phản hồi</span><span>Chỉnh sửa</span><span>Chờ</span><span>Thành công</span><span>Lỗi</span><span>Chưa rõ</span></p>
+ <button data-go="stream"><i data-icon="Route"></i><span><b>AI đang làm gì?</b>Chọn agent để xem lịch sử. Phóng gần để xem tệp và mở từng lần sửa để đọc thay đổi.</span></button>
+ <button data-go="home"><i data-icon="Network"></i><span><b>Tệp này làm gì?</b>Mở thư mục và chọn tệp để xem trạng thái Git. Chọn hàm để xem giải thích và các hàm liên quan.</span></button>
+ <button data-go="progress"><i data-icon="Activity"></i><span><b>Ai vừa sửa gì?</b>Chọn một lần sửa để so sánh mã trước và sau. Xem nguồn ghi nhận bên cạnh mỗi lần sửa.</span></button>
+ <button data-go="tests"><i data-icon="FlaskConical"></i><span><b>Kiểm thử có qua không?</b>Xem các lệnh kiểm thử và kết quả đã ghi nhận trong phiên.</span></button>
+</dialog>
+<nav class="bar" id="project-sidebar" aria-label="Điều hướng dự án">
+ <h4>Dự án</h4>
+ <select id="repo" aria-label="Dự án hiện tại"><option>Đang nhận diện dự án…</option></select>
+ <button id="stream" title="Luồng AI"><i data-icon="Route"></i><span>Luồng AI</span></button>
+ <button id="people" title="Agent"><i data-icon="Bot"></i><span>Agent</span></button>
+ <button id="home" title="Bản đồ dự án"><i data-icon="Network"></i><span>Bản đồ dự án</span></button>
+ <button id="return" title="Nhật ký" aria-controls="journal" aria-expanded="false"><i data-icon="Activity"></i><span>Nhật ký</span></button>
+ <button id="settings" title="Cài đặt"><i data-icon="Settings2"></i><span>Cài đặt</span></button>
+ <section class="runs" aria-label="Lần chạy gần đây">
+  <button id="runtime-guide">＋ Ghi luồng thực thi</button>
+  <h4>Lịch sử chạy</h4>
+  <input id="run-search" aria-label="Tìm lần sửa" placeholder="Tìm lượt chạy…">
+  <div id="history-list"></div><button id="more-runs">Xem tất cả →</button><h4 id="edit-title">Lần sửa mã</h4><div id="run-list"></div>
+ </section>
+ <div class="overview"><h4>Trạng thái Git</h4><b id="gitbranch"></b><span id="changed"></span><span id="working"></span><span id="count"></span><span id="lastcommit"></span></div>
+</nav>
+<main>
+ <div class="desk"><div class="canvas">
+ <div class="view-header"><div class="title-copy"><h1 id="view-title">Sơ đồ dự án</h1><div class="status" aria-live="polite"></div></div>
+ <div id="run-tools"><span id="run-state"></span><time id="run-clock"></time>
+ <button id="toggle-inspector" title="Mở chi tiết" aria-label="Mở chi tiết" aria-controls="inspector" aria-expanded="false"><i data-icon="FileText"></i></button>
+ <button id="pause-flow" title="Tạm dừng theo dõi"><i data-icon="Pause"></i></button>
+ <button id="stop-flow" title="Dừng cập nhật trên màn hình"><i data-icon="Square"></i></button>
+ <button id="more-flow" title="Tùy chọn hiển thị"><i data-icon="EllipsisVertical"></i></button></div></div>
+ <nav id="flow-tabs"><div id="panel-grip" role="separator" aria-label="Thay đổi chiều cao bảng" tabindex="0" aria-orientation="horizontal"></div><button data-view="timeline"><i data-icon="History"></i>Timeline</button><button data-view="logs"><i data-icon="Logs"></i>Logs</button><button data-view="tests"><i data-icon="FlaskConical"></i>Kết quả</button><button data-view="files"><i data-icon="FileText"></i>Tệp liên quan</button><button data-view="graph" aria-label="Thu gọn bảng" title="Thu gọn bảng">×</button></nav>
+ <section id="alternate" hidden></section>
+ <div id="levels" hidden><button>Agent</button><button>Sơ đồ luồng</button><button>Tệp và mã</button><span></span></div>
+ <nav id="run-layers" aria-label="Tầng quan sát" hidden><button>1　Nghiệp vụ</button><button>2　Thực thi</button><button>3　Kiến trúc</button><button>4　Mã nguồn</button></nav>
+ <div id="trace-context" hidden><select id="call-group" aria-label="Chọn lượt thực thi" hidden></select><span id="trace-summary"></span><span id="trace-match"></span><button id="resume-live" hidden>Theo dõi tiếp</button><select id="trace-runs" aria-label="Hoạt động AI và lượt chạy liên kết" hidden></select><div id="detail-zoom" hidden><button aria-label="Thu nhỏ">−</button><button title="Đặt lại tỷ lệ">100%</button><button aria-label="Phóng to">+</button></div></div>
+ <div class="field"><div id="run-overview" hidden></div><div class="world"></div>
+ <div class="zoom"><button aria-label="Thu nhỏ">−</button><button id="fit" title="Căn lại toàn bộ sơ đồ">100%</button><button aria-label="Phóng to">+</button><button id="expand" title="Thu gọn các nhánh" aria-label="Thu gọn các nhánh"><i data-icon="Maximize"></i></button></div>
+ </div></div><aside id="inspector" aria-label="Chi tiết bước thực thi" hidden></aside></div>
+ <section id="journal" aria-label="Hoạt động AI" hidden>
+  <div class="journal-head"><i data-icon="Terminal"></i><b>Nhật ký thực thi (Live)</b><input id="log-query" placeholder="Tìm trong nhật ký…" aria-label="Tìm trong nhật ký"><button id="filter-log" title="Lọc lỗi"><i data-icon="ListFilter"></i></button><button id="download-log" title="Tải nhật ký đang hiển thị"><i data-icon="Download"></i></button><button id="full-log" title="Mở rộng nhật ký"><i data-icon="Maximize"></i></button></div>
+  <div class="journal-bar">
+   <button type="button" data-journal="progress" aria-pressed="true"><i data-icon="Braces"></i>Output</button>
+   <button type="button" data-journal="logs" aria-pressed="false"><i data-icon="Activity"></i>Logs</button>
+   <button type="button" data-journal="tests" aria-pressed="false"><i data-icon="FlaskConical"></i>Kết quả</button>
+   <button type="button" data-journal="files" aria-pressed="false"><i data-icon="Folder"></i>Tệp liên quan</button>
+   <span id="current-activity" aria-live="polite">Chờ hoạt động</span>
+   <button type="button" id="close-journal" aria-label="Thu gọn bảng hoạt động" title="Thu gọn bảng hoạt động">−</button>
+  </div>
+  <div id="feed" tabindex="0" aria-label="Các mốc hoạt động"></div>
+ </section>
+ <div class="tracking"><i data-icon="Radio"></i><b>Theo dõi AI</b><span aria-live="polite"></span><button id="track">Dừng tự chuyển</button></div>
+ <div id="side-grip" tabindex="0" role="separator" aria-orientation="vertical" aria-label="Độ rộng cột bên phải" aria-controls="run-dock inspector codex-chat" title="Kéo để chỉnh độ rộng · Bấm đúp để đặt lại"></div>
+ <section id="run-dock" hidden>
+  <nav><button aria-pressed="true">Chi tiết</button><button id="dock-chat">Chat</button></nav>
+  <div id="node-info"></div>
+ </section>
+ <section id="codex-chat" aria-labelledby="chat-title" hidden>
+  <div class="chat-head"><h2 id="chat-title">Chat Codex</h2><button id="chat-open-app" type="button" disabled>Mở trong Codex</button><button id="chat-close" type="button" aria-label="Đóng bảng chat">×</button></div>
+  <select id="chat-session" aria-label="Chọn phiên Codex của dự án" style="margin:6px 10px;min-width:0;max-width:calc(100% - 20px);padding:6px" hidden></select>
+  <div id="chat-messages" role="log" aria-label="Tin nhắn gần đây" tabindex="0"></div>
+  <form id="chat-composer">
+   <p id="chat-status" role="status"></p>
+   <label for="chat-text">Tin nhắn</label>
+   <textarea id="chat-text" rows="3" maxlength="4000" required></textarea>
+   <button id="chat-send" type="submit" disabled>Gửi</button>
+  </form>
+ </section>
+</main>
+<div class="drawer" hidden></div>
+</div>
+<script src="/flow.js"></script><script src="/app.js"></script></body></html>
+
