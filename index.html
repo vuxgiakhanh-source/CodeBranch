@@ -7,7 +7,26 @@
 <div id="mind" class="compact opt-mini">
 <header id="top-tools">
  <button id="collapse" title="Mở thanh bên" aria-label="Mở thanh bên" aria-controls="project-sidebar" aria-expanded="false"><i data-icon="PanelLeft"></i></button>
- <b class="brand"><i data-icon="GitFork" aria-hidden="true"></i><span>CodeBranch</span></b>
+ <b class="brand" aria-label="CodeBranch">
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="150 130 506 506" aria-hidden="true" focusable="false">
+   <defs>
+    <linearGradient id="cb-trunk" x2=".8" y2="1">
+     <stop stop-color="#0d3450"/><stop offset="1" stop-color="#0c314a"/>
+    </linearGradient>
+    <linearGradient id="cb-branches" x1=".15" y1=".95" x2=".9" y2=".1">
+     <stop stop-color="#4cae82"/><stop offset=".52" stop-color="#3aa262"/><stop offset="1" stop-color="#2a886e"/>
+    </linearGradient>
+   </defs>
+   <path class="brand-trunk" fill="url(#cb-trunk)" d="M198 505Q163 486 163 447V342Q163 304 195 284L350 185Q383 165 418 184L498 226Q490 263 443 255L416 241Q391 230 365 246L264 311Q243 324 243 348V437Z"/>
+   <g fill="url(#cb-branches)">
+    <path d="M198 505L234 451Q243 439 243 423Q244 449 266 461L296 478Q301 481 305 474L333 425Q342 409 359 401L412 338L434 359L403 395L468 403Q481 404 491 398L524 378L541 404L501 427Q488 434 467 432L395 426Q369 424 356 446L331 492Q329 497 335 500L383 528Q404 540 427 528L462 506L477 533L398 582Q367 602 332 584Z"/>
+    <path fill-rule="evenodd" d="M485 323a41 41 0 1 1-82 0 41 41 0 1 1 82 0M459 323a15 15 0 1 0-30 0 15 15 0 1 0 30 0M600 373a41 41 0 1 1-82 0 41 41 0 1 1 82 0M574 373a15 15 0 1 0-30 0 15 15 0 1 0 30 0M537 501a41 41 0 1 1-82 0 41 41 0 1 1 82 0M511 501a15 15 0 1 0-30 0 15 15 0 1 0 30 0"/>
+   </g>
+   <path fill="#77c45e" d="M522 305Q528 205 642 201Q633 315 522 305Z"/>
+   <path fill="#58b65b" d="M522 305Q528 205 642 201Z"/>
+  </svg>
+  <span>code<span>branch</span></span>
+ </b>
  <nav class="primary">
   <button data-nav="stream"><i data-icon="Workflow"></i>Luồng AI</button>
   <button data-nav="home"><i data-icon="Network"></i>Dự án</button>

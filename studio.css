@@ -8,8 +8,14 @@
 }
 #mind>header{height:60px;padding:0 16px;gap:14px;background:#fff;border-bottom:1px solid var(--line)}
 #mind>header .brand{width:auto;min-width:0;font-size:17px;font-weight:720;letter-spacing:-.6px;gap:9px;margin-right:15px}
-#mind>header .brand i{display:grid;place-items:center;width:33px;height:33px;color:white;border-radius:10px;background:linear-gradient(145deg,#427bff,#3432c0);box-shadow:0 3px 7px #3945d42b}
-#mind>header .brand svg{width:22px;height:22px;stroke-width:2.2}
+#mind>header .brand svg{display:block;flex:none;width:39px;height:39px}
+#mind>header .brand>span{font-weight:760;letter-spacing:-.045em;color:#0d3450}
+#mind>header .brand>span>span{color:#319759}
+#mind.studio>header .brand>span{color:white}
+#mind.studio>header .brand .brand-trunk{fill:white}
+#mind.studio>header .brand #cb-branches stop:first-child{stop-color:#4cb985}
+#mind.studio>header .brand #cb-branches stop:last-child{stop-color:#48b57b}
+#mind.studio>header .brand>span>span{color:#65d998}
 #mind>header #collapse,#mind>header #help,#mind>header #alerts{background:transparent;border:0;color:#536580;box-shadow:none;width:32px;height:32px;padding:6px}
 #mind>header .primary{display:flex;gap:3px;background:#f1f4fa;border-radius:10px;padding:4px}
 #mind>header .primary button{color:#51627d;padding:7px 15px;font-weight:600;font-size:13px;gap:8px}
