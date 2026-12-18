@@ -16,8 +16,24 @@ def project_id(root):
     return digest(os.path.normcase(str(root.resolve())))[:12]
 
 
+def git_workspace(path):
+    """Find the nearest repo or worktree without crossing its Git boundary."""
+    return next((root for root in (path, *path.parents) if (root / '.git').exists()), None)
+
+
 def default_base():
     return Path(os.environ.get('LOCALAPPDATA',Path.home()))/'CodeBranch'/'history'
+
+
+def remember_root(root, base=None):
+    root = Path(root).resolve(strict=True)
+    if not root.is_dir() or root.drive.startswith(chr(92)*2):
+        raise ValueError('Expected a local folder')
+    base = base or default_base()
+    base.mkdir(parents=True,exist_ok=True)
+    key = project_id(root)
+    (base / (key+'.workspace')).write_text(str(root),encoding='utf8')
+    return key
 
 
 def saved_roots():
@@ -85,6 +101,25 @@ class History:
         self.last=batch
         self.summaries=summaries
         return summaries
+
+    def recorded_functions(self, session, task, source):
+        """Expose only individual calls tied to this AI task and an exact file version."""
+        run = digest(self.project, session, task)
+        record = self.load(run)
+        if not record or source not in ('claude','codex'):
+            return set()
+        def matches(event):
+            agent = event.get('agent','')
+            correct = agent=='Claude Code · '+session[-8:] if source=='claude' else agent.startswith('Codex')
+            return correct and event.get('task')==task and not event.get('ambiguous') and not event.get('runtime')
+        if not any(matches(e) for e in record['events']+record['changes']):
+            return set()
+        with closing(self.connect()) as db:
+            rows = db.execute("""SELECT payload FROM records WHERE json_extract(payload,'$.aiRun')=?
+                                 AND json_extract(payload,'$.runtime')=1""",(run,))
+            return {(e['file'],e['qualified'],e['fileVersion']) for (raw,) in rows for e in [json.loads(raw)]
+                    if e.get('agent') in ('Python','Node.js') and e.get('fileVersion') and e.get('file')
+                    and e.get('qualified') and not e.get('outside') and not e.get('ambiguous')}
 
     def revisions(self, file, owner, name):
         with closing(self.connect()) as db:

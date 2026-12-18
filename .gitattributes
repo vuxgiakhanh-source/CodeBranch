@@ -1,0 +1,6 @@
+# Keep generated assets identical to the frontend build on Windows.
+/flow.js text eol=lf linguist-generated=true -whitespace
+/flow.css text eol=lf linguist-generated=true
+/THIRD_PARTY_NOTICES.txt text eol=lf linguist-generated=true
+*.png binary
+*.ico binary

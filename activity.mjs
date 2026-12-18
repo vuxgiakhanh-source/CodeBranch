@@ -21,7 +21,7 @@ export function scopeLiveActivity(state,allSources=false){
  return {...state,agents:state.currentAgents,events:state.events.filter(inSession),changes:state.changes.filter(inSession)}
 }
 const timeOf=e=>typeof e.time==='number'?e.time*1000:Date.parse(e.time)||0
-const stamp=e=>new Date(timeOf(e)).toLocaleTimeString('vi-VN')
+const stamp=e=>e.review?'—':new Date(timeOf(e)).toLocaleTimeString('vi-VN')
 function stateOf(e,now){
  if(e.runtime)return [e.failed?'error':e.running?'wait':e.result!=null?'done':'idle',e.state]
  if(e.excerpt)return ['done','Đã đối chiếu']
@@ -29,7 +29,8 @@ function stateOf(e,now){
  if(e.failed)return ['error','Công cụ báo lỗi']
  if(e.lifecycle)return [e.lifecycle==='task_started'?'read':'idle',e.task?'Lượt '+String(e.task).slice(-6):e.state]
  if(e.state==='Chưa rõ kết quả')return ['idle',e.state]
- if(e.action)return ['write','Đã lưu']
+ if(e.action||e.saved)return ['write','Đã lưu']
+ if(e.review&&!Number.isInteger(e.exit))return [e.state==='Đang chạy'?'wait':'idle',e.state]
  if(Number.isInteger(e.exit))return e.exit===0?['done','Thành công']:['error','Lỗi '+e.exit]
  if(e.state==='Đã phản hồi')return ['read','Đã phản hồi']
  if(now-timeOf(e)>120000)return ['idle','Chưa rõ kết quả']
@@ -45,7 +46,7 @@ function describe(e){
  if(e.stage)return e.stage
  if(e.document)return e.topic||'Cập nhật tài liệu'
  if(e.label==='Đọc tệp'&&subjectOf(e))return 'Đọc mã '+subjectOf(e)
- if(e.action)return e.action+' '+e.name+'()'
+ if(e.action)return e.action+' '+(e.name?e.name+'()':file||'tệp')
  if(e.test)return 'Kiểm thử '+(file?.replace(/\.test\.[^.]+$/,'')||e.test.split(/[\\/]/).at(-1).replace(/^python(?:.exe)? -m /,''))
  if(e.label==='Chạy tác vụ JavaScript')return 'Chạy JavaScript'
  if(e.label==='Gọi công cụ')return 'Gọi công cụ'
@@ -183,8 +184,10 @@ export function explainActivity(e,now=Date.now()){
  const target=e.file?' trong '+e.file.split('/').at(-1):''
  let text=''
  if(e.action)text=e.reasons?.[0]||'Mở bản so sánh để xem các dòng đã đổi.'
+ else if(e.testSummary)text=e.test+' · '+e.testSummary
+ else if(e.saved)text='Công cụ xác nhận đã lưu'+target+'.'
  else if(e.test)text='Lệnh '+e.test+' kiểm tra mã'+target+'. '+(e.exit===0?'Lệnh kết thúc với mã 0.':Number.isInteger(e.exit)?'Lệnh trả về mã '+e.exit+'. Hãy kiểm tra đầu ra của bài test.':'Nhật ký chưa có mã thoát để kết luận.')
- else if(e.lifecycle==='task_complete')text='Agent đã kết thúc lượt này. Kết quả kiểm thử được ghi riêng ở tab Kiểm thử.'
+ else if(e.lifecycle==='task_complete')text='Agent đã kết thúc lượt này. Xem sự kiện kiểm thử đã ghi trong tab Kết quả.'
  else if(e.lifecycle==='task_started')text='Agent vừa nhận việc. Các bước cụ thể sẽ hiện khi công cụ được gọi.'
  else if(e.lifecycle==='turn_aborted')text='Lượt này đã dừng trước khi có thông báo hoàn tất.'
  else if(e.label==='Sửa giao diện')text='Agent yêu cầu chỉnh phần hiển thị'+target+'. Xem tab Tệp liên quan để đối chiếu các tệp được nhắc tới.'
@@ -587,7 +590,8 @@ export function matchingCalls(origin,targets,prefix=''){
  if(!origin?.fileVersion||origin.ambiguous)return []
  return targets.filter(t=>{
    const [call,edit]=origin.runtime?[origin,t]:[t,origin]
-   return call.runtime&&call.aiRun&&call.aiRun===edit.run&&edit.action&&!edit.ambiguous&&
+   return call.runtime&&!call.ambiguous&&!call.outside&&call.aiRun&&call.aiRun===edit.run&&
+     edit.task&&edit.name&&edit.file&&edit.action&&!edit.ambiguous&&!edit.outside&&
      call.fileVersion===edit.fileVersion&&call.file===(edit.file.startsWith(prefix)?edit.file:prefix+edit.file)&&
      call.qualified===[edit.owner,edit.name].filter(Boolean).join('.')
  })

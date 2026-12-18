@@ -2,6 +2,11 @@
 import ast
 import hashlib
 import json
+import logging
+import write_risks
+from codex_chat import confirmed_files
+import agy_live
+from turn_results import test_summary, evidence as command_evidence
 import os
 import re
 import subprocess
@@ -18,12 +23,12 @@ from explain import explain, nodes
 from multilang import EXTENSIONS, index_other
 from evidence import evidence, python_contract
 from ai_sources import ClaudeFeed, claude_logs
-from run_history import History, project_id, saved_roots
+from run_history import History, git_workspace, project_id, saved_roots
 import sqlite3
 
 HOME = Path(__file__).resolve().parent
-ROOT = HOME.parent / 'vision-education-lms'
-MODULES = ROOT / 'backend/app/modules'
+ROOT = HOME
+MODULES = ROOT
 LOGS = Path.home() / '.codex/sessions'
 PORT = 8765
 DEFAULT_ROOT = ROOT
@@ -79,19 +84,45 @@ def discover(files):
             path = session_info(log)[0]
             if not path.is_absolute() or str(path).startswith('\\\\'):
                 continue
-            root = next((p for p in (path,*path.parents) if (p/'.git').exists()),None)
+            root = git_workspace(path)
             if root is None and any((path/name).is_file() for name in
                     ('package.json','pyproject.toml','go.mod','Cargo.toml','requirements.txt')):
                 root = path
             if root:
-                found.setdefault(root,log)
-        except (OSError,KeyError,ValueError,TypeError,AttributeError):
+                found.setdefault(root.resolve(),log)
+        except (OSError,KeyError,ValueError,TypeError,AttributeError,RuntimeError):
             continue
     for previous in saved_roots():
         found.setdefault(previous,None)
     if not found or DEFAULT_ROOT.is_dir():
-        found.setdefault(DEFAULT_ROOT,None)
+        found.setdefault(DEFAULT_ROOT.resolve(),None)
     return {project_id(p):(p,log) for p,log in found.items()}
+
+
+def worktree_parent(root):
+    marker = root / '.git'
+    if not marker.is_file():
+        return None
+    try:
+        prefix, _, destination = marker.read_text(encoding='utf8').partition(':')
+        if prefix != 'gitdir' or not destination.strip():
+            return None
+        gitdir = (root / destination.strip()).resolve()
+        common = (gitdir / (gitdir / 'commondir').read_text(encoding='utf8').strip()).resolve()
+        if common.name == '.git' and common.parent != root:
+            return common.parent
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def linked_worktrees(detected):
+    roots = {root: key for key, (root, _) in detected.items()}
+    linked = {}
+    for root, key in roots.items():
+        parent = worktree_parent(root)
+        if parent in roots:
+            linked[key] = roots[parent]
+    return linked
 
 
 def overview(root):
@@ -116,8 +147,10 @@ def overview(root):
         return dict(files=sorted(files),branch='Không dùng Git',commit='',changed=None)
     try:
         tracked = set(filter(None,git('ls-files','-z').split('\0')))
-        changes = {line[3:]:line[:2] for line in git('status','--porcelain=v1','-z',
-                    '--no-renames','--untracked-files=all').split('\0') if line}
+        prefix = git('rev-parse','--show-prefix').rstrip('\r\n')
+        changes = {line[3+len(prefix):]:line[:2] for line in git('status','--porcelain=v1','-z',
+                    '--no-renames','--untracked-files=all','--','.').split('\0')
+                   if line and line[3:].startswith(prefix)}
         branch = git('branch','--show-current').strip() or 'HEAD'
         try:
             commit = git('log','-1','--format=%h · %cs').strip()
@@ -323,7 +356,7 @@ def classify(a):
             (r'^(get-content|cat)\b','Đọc tệp'),
             (r'^(rg|select-string)\b','Tìm trong mã'),
             (r'^(get-childitem|ls)\b','Liệt kê tệp'),
-            (r'^(python -m pytest|pytest|npm test)\b','Chạy kiểm thử'),
+            (r'^(python -m pytest|pytest|npm(?:\.cmd)?\s+(?:run\s+)?test(?=\s|$))\b','Chạy kiểm thử'),
             (r'^git (status|diff|log)\b','Kiểm tra Git'),
             (r'^invoke-restmethod\b','Gọi API'),
         ):
@@ -365,7 +398,7 @@ def classify(a):
             label='Đọc tệp'
         elif 'Set-Content ' in raw or 'Add-Content ' in raw:
             label='Yêu cầu ghi tệp'
-    paths = re.findall(r'(?<![\w./:-])([\w.-]+(?:/[\w.-]+)*\.(?:py|jsx?|tsx?|mjs|css|html|go|rs|java|vue|sql|md|json))\b',raw.replace('\\','/'))[:12]
+    paths = re.findall(r'(?<![\w./:-])([\w.-]+(?:/[\w.-]+)*\.(?:py|jsx?|tsx?|mjs|css|html|go|rs|java|cs|php|c|h|cpp|cc|cxx|hpp|vue|sql|md|json))\b',raw.replace('\\','/'))[:12]
     files = [p for p in paths if '..' not in p and (ROOT/p).is_file() and (ROOT/p).resolve().is_relative_to(ROOT.resolve())]
     file=next(iter(files),'')
     if file.endswith(('.css','.jsx','.html','.tsx')) and label in ('Yêu cầu ghi tệp','Chuẩn bị sửa mã','Yêu cầu sửa tệp'):
@@ -385,8 +418,8 @@ def patch_lines(payload):
     for line in raw.splitlines():
         if line.startswith('*** '):
             current = None
-            m = re.fullmatch(r'\*\*\* (?:Add|Update) File: (.+\.(?:py|[cm]?jsx?|tsx?|go|java))',line.strip())
-            if m:
+            m = re.fullmatch(r'\*\*\* (?:Add|Update) File: (.+)',line.strip())
+            if m and Path(m[1]).suffix.lower() in EXTENSIONS | {'.py'}:
                 try:
                     relative = (ROOT / m[1]).resolve().relative_to(MODULES.resolve())
                 except (ValueError, OSError):
@@ -397,6 +430,12 @@ def patch_lines(payload):
     return files
 
 
+def mark_ambiguous(item):
+    for key in ('agent','task','sessionKey','codex','run'):
+        item.pop(key,None)
+    item['ambiguous']=True
+
+
 def correlate(waiting, patches):
     """Match a saved function to new source lines in one recent Codex patch."""
     for item, added in list(waiting):
@@ -404,17 +443,19 @@ def correlate(waiting, patches):
             waiting.remove((item, added))
             continue
         hits = [(files[item['file']], extra) for when,files,*extra in patches
-                if -1 <= item['time']-when <= 30 and added <= files.get(item['file'],set())]
+                if -1 <= item['time']-when <= 30 and added & files.get(item['file'],set())]
         if not hits:
             continue
-        actors = {extra[1] if len(extra)>1 else 'Codex' for _,extra in hits}
-        if len(actors)>1:
-            item['ambiguous'] = True
+        actors = {(extra[1] if len(extra)>1 else 'Codex',extra[0] if extra else None,
+                   extra[2] if len(extra)>2 else None) for _,extra in hits}
+        if len(actors)==1 and not any(added<=values for values,_ in hits):
+            continue
+        if len(actors)>1 or item.get('ambiguous') or item.get('agent') and not item.get('codex'):
+            mark_ambiguous(item)
         else:
-            item.update(codex=True,agent=actors.pop())
-            tasks = {extra[0] for _,extra in hits if extra and extra[0]}
-            if len(tasks)==1:
-                item['task'] = tasks.pop()
+            actor,task,channel=actors.pop()
+            item.update(codex=True,agent=actor)
+            if task:item['task']=task
         for evidence,_ in hits:
             evidence.difference_update(added)
         waiting.remove((item,added))
@@ -428,6 +469,7 @@ class Feed:
         self.archive=[]
         self.pending = {}
         self.patches = deque(maxlen=32)
+        self.writes = deque(maxlen=32)
         self.task = None
         self.ordinal = 0
         self.skip = 0
@@ -506,11 +548,14 @@ class Feed:
                             pass
                     event = dict(id=str(key),started=self.started,model=self.model,time=obj.get('timestamp'), label=label, file=path, state='Đã gọi',task=self.task)
                     event.update(evidence(a,ROOT))
+                    if files:
+                        self.writes.append((event,{path:write_risks.marks(values) for path,values in files.items()}))
                     raw = str(a.get('arguments') or a.get('input') or '')
                     if a.get('name') in ('exec','exec_command','shell_command'):
-                        test = re.search(r'^(?:[.\w/\\-]*?)(?:python(?:\.exe)?\s+(?:-B\s+)?-m\s+(?:pytest|unittest)|pytest|node\s+--test|npm\s+(?:run\s+)?test|npx\s+(?:vitest|playwright\s+test)|go\s+test|cargo\s+test)\b',command_text(a),re.I)
+                        test = re.search(r'^(?:[.\w/\\-]*?)(?:python(?:\.exe)?\s+(?:-B\s+)?-m\s+(?:pytest|unittest)|pytest|node\s+--test|npm(?:\.cmd)?\s+(?:run\s+)?test(?=\s|$)|npx\s+(?:vitest|playwright\s+test)|go\s+test|cargo\s+test)\b',command_text(a),re.I)
                         if test:
-                            event['test'] = re.split(r'[\\/]',test[0])[-1]
+                            command=command_evidence(command_text(a))
+                            event['test'] = command['label'] if command['test'] else re.split(r'[\\/]',test[0])[-1]
                     if event.get('test'):
                         event['label'] = 'Chạy kiểm thử'
                     self.pending[key] = event
@@ -526,6 +571,7 @@ class Feed:
                             part.get('text','') for part in output if isinstance(part,dict)
                         ) if isinstance(output,list) else ''
                         exit_codes = re.findall(r'(?m)^(?:Process exited with code |Exit code: )(-?\d+)\s*$',text)
+                        test_output=text
                         if not exit_codes:
                             for line in text.splitlines():
                                 try:
@@ -535,11 +581,18 @@ class Feed:
                                 if (isinstance(result,dict) and 'chunk_id' in result
                                         and type(result.get('exit_code')) is int):
                                     exit_codes.append(str(result['exit_code']))
+                                    test_output=result.get('output')
                         if len(exit_codes)==1:
                             event['exit'] = int(exit_codes[0])
+                            if event.get('test'):
+                                run=dict(test=True,label=event['test'])
+                                test_summary(run,test_output)
+                                if run.get('summary'):
+                                    event['testSummary']=run['summary']
 
 
 snapshot = {}
+fast_start = False
 def editor_edits(root, waiting, fingerprints):
     spool = Path(os.environ.get('LOCALAPPDATA',Path.home())) / 'CodeBranch' / 'edits'
     events = []
@@ -559,17 +612,16 @@ def editor_edits(root, waiting, fingerprints):
         matching = [event for event in events if event['path'].casefold()==path.casefold()
                   and event['digest']==item['digest']==fingerprints.get(item['file'])
                   and abs(item['time']-event['time'])<=12]
-        agents = {event['agent'] for event in matching}
-        if len(agents)==1 and not item.get('codex') and not item.get('ambiguous'):
-            item['agent'] = next(iter(agents))
-            tasks = {event.get('task') for event in matching if event.get('task')}
-            if len(tasks)==1:
-                item['task'] = next(iter(tasks))
-        elif len(agents)>1 or (agents and item.get('codex')):
-            item.pop('agent',None)
-            item.pop('task',None)
-            item['ambiguous'] = True
-
+        identities={(e['agent'],e.get('task'),e.get('sessionKey')) for e in matching}
+        if not identities or item.get('ambiguous'):
+            continue
+        if len(identities)>1 or item.get('codex'):
+            mark_ambiguous(item)
+            continue
+        agent,task,session=identities.pop()
+        item['agent']=agent
+        if task:item['task']=task
+        if session:item['sessionKey']=session
 
     return events
 
@@ -588,12 +640,15 @@ def watch():
     selected = None
     last_git = 0
     history=None
+    failure=None
     while True:
         try:
+            started=time.monotonic()
             files = sorted(LOGS.glob('*/*/*/rollout-*.jsonl'),key=lambda p:p.stat().st_mtime,reverse=True)
             detected = discover(files)
             projects = detected
-            target = requested if requested in detected else next(iter(detected))
+            selection=requested
+            target = selection if selection in detected else next(iter(detected))
             root,p = detected[target]
             if target != selected:
                 ROOT = root
@@ -611,37 +666,26 @@ def watch():
             if time.monotonic()-last_git>6 or not last_git:
                 git = overview(ROOT)
                 last_git = time.monotonic()
-            family = session_tree(files,p) if p else {}
-            current_agents = list(family.values())
-            sessions={log:session_info(p)[1] for log in family}
-            if family:
-                primary=session_info(next(iter(family)))[1]
-                sessions=dict.fromkeys(family,primary)
-            for other in files[:60]:
-                if other in family:
-                    continue
+            if selection!=requested:continue
+            initial_scan=last is None
+            if initial_scan:
+                # Publish only the new workspace. Saved runs remain history, never live events.
+                runs=[]
                 try:
-                    cwd,key,parent,_=session_info(other)
-                    if parent or not cwd.is_relative_to(ROOT) or time.time()-other.stat().st_mtime>1800:
-                        continue
-                    for log,label in session_tree(files,other).items():
-                        sessions[log]=key
-                        family[log]=label.replace('Codex','Codex · '+key[-8:],1)
-                except (OSError,ValueError,TypeError,KeyError,AttributeError):
-                    continue
-                if len(family)>=20:
-                    break
-            feeds = {log:feeds.get(log) or Feed() for log in family}
-            events, patches, backlog = [], [], []
+                    history=History(ROOT)
+                    runs=history.save([],[])
+                except (OSError,sqlite3.Error,ValueError):
+                    history=None
+                project=dict(key=target,root=str(ROOT),options={k:str(v[0]) for k,v in detected.items()},
+                             worktrees=linked_worktrees(detected),recorder=str(HOME/'trace_run.py'),
+                             prefix='',auto=requested is None,**git)
+                initial,_=scan(sources=[])
+                initial['version']='loading-'+target
+                snapshot=dict(project=project,index=initial,functions=[],events=[],changes=[],agents=[],
+                              session=None,chatThread=session_info(p)[1] if p else None,
+                              history=history,runs=runs,updated=time.time())
             new_edits=[]
-            for log,feed in feeds.items():
-                feed.read(log)
-                meta=dict(agent=family[log],role=feed.role,sessionKey=sessions[log],channel=session_info(log)[1])
-                backlog.extend(dict(e,**meta) for e in feed.archive)
-                feed.archive.clear()
-                events.extend(dict(e,**meta,sessionTokens=feed.tokens) for e in feed.events)
-                patches.extend((*entry,family[log]) for entry in feed.patches)
-            events.sort(key=lambda e:e.get('time') or '',reverse=True)
+            scan_start=time.monotonic()
             sources = [ROOT/path for path,code in git['files'] if Path(path).suffix.lower() in EXTENSIONS|{'.py'}
                        and 'D' not in code and not path.endswith(('.min.js','.d.ts'))
                        and not (ROOT==HOME and path=='flow.js') and (ROOT/path).is_file()]
@@ -679,6 +723,48 @@ def watch():
                 old_lines = lines
                 signatures = current
                 last = stamp
+                if initial_scan:
+                    indexed_at=time.monotonic()
+                    if requested==selection:
+                        snapshot=dict(snapshot,index=index,functions=functions,updated=time.time())
+            family = session_tree(files,p) if p else {}
+            current_agents = list(family.values())
+            sessions={log:session_info(p)[1] for log in family}
+            if family:
+                primary=session_info(next(iter(family)))[1]
+                sessions=dict.fromkeys(family,primary)
+            for other in files[:60]:
+                if other in family:
+                    continue
+                try:
+                    cwd,key,parent,_=session_info(other)
+                    if parent or not cwd.is_relative_to(ROOT) or time.time()-other.stat().st_mtime>1800:
+                        continue
+                    for log,label in session_tree(files,other).items():
+                        sessions[log]=key
+                        family[log]=label.replace('Codex','Codex · '+key[-8:],1)
+                except (OSError,ValueError,TypeError,KeyError,AttributeError):
+                    continue
+                if len(family)>=20:
+                    break
+            feeds = {log:feeds.get(log) or Feed() for log in family}
+            events, patches, backlog = [], [], []
+            intents=write_risks.external(ROOT)
+            for log,feed in feeds.items():
+                feed.read(log)
+                intents.extend(write_risks.intent(e,paths,family[log]+' · '+session_info(log)[1][-8:],
+                               'codex:'+session_info(log)[1]) for e,paths in feed.writes)
+                meta=dict(agent=family[log],role=feed.role,sessionKey=sessions[log],channel=session_info(log)[1])
+                backlog.extend(dict(e,**meta) for e in feed.archive)
+                feed.archive.clear()
+                for event in feed.events:
+                    item = dict(event, **meta, sessionTokens=feed.tokens)
+                    if event.get('task') and event.get('patchFiles'):
+                        confirmed = confirmed_files(ROOT, meta['channel'], event['task'])
+                        item['confirmedFiles'] = [path for path in event['patchFiles'] if path in confirmed]
+                    events.append(item)
+                patches.extend((*entry,family[log],meta["channel"]) for entry in feed.patches)
+            events.sort(key=lambda e:e.get('time') or '',reverse=True)
             correlate(waiting,patches)
             writes=editor_edits(ROOT,editor_waiting,fingerprints)
             agents=list(family.values())
@@ -687,10 +773,15 @@ def watch():
                 reader.read(log,ROOT)
                 if reader.events:
                     label='Claude Code · '+log.stem[-8:]
+                    intents.extend(write_risks.intent(e,paths,label,'claude:'+log.stem) for e,paths in reader.writes)
                     agents.append(label)
                     events.extend(dict(e,agent=label,sessionKey=log.stem) for e in reader.events)
                     backlog.extend(dict(e,agent=label,sessionKey=log.stem) for e in reader.archive)
                     reader.archive.clear()
+            for event in agy_live.events(ROOT):
+                if event['agent'] not in agents:
+                    agents.append(event['agent'])
+                events.append(event)
             for event in writes:
                 try:
                     relative=Path(event['path']).resolve().relative_to(ROOT.resolve()).as_posix()
@@ -711,7 +802,9 @@ def watch():
                     task_sources.setdefault((event.get('agent'),event['task']),set()).add(event['sessionKey'])
             for edit in [*new_edits,*recent]:
                 keys=task_sources.get((edit.get('agent'),edit.get('task')),set())
-                if len(keys)==1 and not edit.get('ambiguous'):
+                if len(keys)>1 or keys and edit.get('sessionKey') and edit['sessionKey'] not in keys:
+                    mark_ambiguous(edit)
+                elif len(keys)==1 and not edit.get('ambiguous'):
                     edit.setdefault('sessionKey',next(iter(keys)))
             try:
                 if history is None:
@@ -728,16 +821,33 @@ def watch():
                 if len(visible)<80 or e['agent'] not in seen:
                     visible.append(e)
                     seen.add(e['agent'])
+            parent = worktree_parent(ROOT)
+            worktree_name = (ROOT.parent.name if ROOT.name == parent.name else ROOT.name) if parent else None
             project = dict(key=selected,root=str(ROOT),options={k:str(v[0]) for k,v in detected.items()},
+                           worktrees=linked_worktrees(detected),worktreeName=worktree_name,
                            recorder=str(HOME/'trace_run.py'),prefix='' if MODULES==ROOT else 'backend/app/modules/',auto=requested is None,**git)
             current_thread = session_info(next(iter(family)))[1] if family else None
+            if selection!=requested:continue
             snapshot = dict(index=index, functions=functions, project=project, chatThread=current_thread,
+                            risks=write_risks.conflicts(intents,old_lines),
                             changes=[{k:v for k,v in c.items() if k!='sessionKey'} for c in recent],
                             events=[{k:v for k,v in e.items() if k not in ('sessionKey','channel')} for e in visible],
                             agents=agents,currentAgents=current_agents,history=history,runs=runs,
                             session=current_thread[-8:] if current_thread else None, updated=time.time())
-        except OSError:
-            pass
+            if initial_scan and os.getenv('LOCALAPPDATA'):
+                try:
+                    report=Path(os.environ['LOCALAPPDATA'])/'CodeBranch'/'startup.json'
+                    report.write_text(json.dumps(dict(timestamp=time.time(),files=len(sources),
+                        setupMs=round((scan_start-started)*1000),indexMs=round((indexed_at-scan_start)*1000),
+                        historyMs=round((time.monotonic()-indexed_at)*1000))),encoding='utf8')
+                except OSError:
+                    pass
+            failure = None
+        except Exception as error:
+            # One bad log line or an unreadable file must not stop live tracking for good.
+            if not isinstance(error,OSError) and repr(error)!=failure:
+                failure = repr(error)
+                logging.getLogger('codebranch').exception('Lượt theo dõi gặp lỗi, sẽ thử lại')
         time.sleep(2)
 
 
@@ -749,9 +859,12 @@ def read_api(path):
         return 200, state['index']
     if path == '/api/project':
         return 200, state['project']
+    if path == '/api/project-selection':
+        project = state['project']
+        return 200, {'key': project['key'], 'auto': project['auto']}
     if path == '/api/activity':
         return 200, dict(events=state['events'], changes=state['changes'], session=state['session'],agents=state['agents'],
-                         currentAgents=state.get('currentAgents',[]),
+                         currentAgents=state.get('currentAgents',[]),risks=state.get('risks',[]),
                          project=state['project']['key'], updated=state['updated'], version=state['index']['version'],runs=state.get('runs'))
     history_match = re.fullmatch(r'/api/history/([a-f0-9]{12})/([a-f0-9]{24})',path)
     if history_match:

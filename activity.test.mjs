@@ -215,7 +215,7 @@ test('bidirectional matching requires explicit run, file version and qualified n
  const edit={agent:'A',run:'one',task:'t',action:'Sửa',owner:'Repo',name:'save',file:'x.py',fileVersion:'v1'}
  const call={runtime:true,id:1,qualified:'Repo.save',fn:'save',file:'src/x.py',aiRun:'one',fileVersion:'v1'}
  const second={...call,id:2}
- const variants=[{aiRun:'two'},{aiRun:null},{fileVersion:'v2'},{qualified:'Other.save'},{file:'src/y.py'}]
+ const variants=[{ambiguous:true},{outside:true},{aiRun:'two'},{aiRun:null},{fileVersion:'v2'},{qualified:'Other.save'},{file:'src/y.py'}]
  assert.deepEqual(matchingCalls(edit,[call,second,...variants.map(v=>({...call,...v}))],'src/'),[call,second])
  assert.deepEqual(matchingCalls(call,[edit,{...edit,ambiguous:true}],'src/'),[edit])
  assert.deepEqual(matchingCalls({...call,fileVersion:null},[edit],'src/'),[])

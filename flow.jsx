@@ -1,8 +1,17 @@
 import '@fontsource-variable/inter'
 import '@fontsource-variable/jetbrains-mono'
 import {observationKey,syncObservation,taskItems,evidence,matchingCalls} from './activity.mjs'
-window.observations={executionGroups,observationKey,syncObservation,taskItems,evidence,matchingCalls}
+import {promptSnapshot,reviewOutcome,reconcileTurn} from './flow-work.mjs'
+window.reviewOutcome=reviewOutcome
+import {openAudit,closeAudit,finishComparison,takeComparison} from './review-tools.jsx'
+window.takeComparison=takeComparison
+window.finishComparison=finishComparison
+window.openAudit=openAudit
+window.closeAudit=closeAudit
+window.observations={executionGroups,observationKey,syncObservation,taskItems,evidence,matchingCalls,promptSnapshot,reconcileTurn}
 import {UnifiedMap} from './business.jsx'
+import {MindMap,useDiagramPan} from './page-map.jsx'
+import {BusinessStepDetail} from './business-step.jsx'
 import {Engineering} from './engineering.jsx'
 import {fileJourney,argumentChanges,journalCopy,stepLook,keySteps,runTitle,activityTree,explainActivity,explainPart,parseDiff,scopeLiveActivity} from './activity.mjs'
 window.fileJourney=fileJourney
@@ -19,9 +28,9 @@ import {ReactFlow, Handle, Position, MiniMap, BaseEdge, applyNodeChanges} from '
 import '@xyflow/react/dist/style.css'
 import './flow-theme.css'
 import './studio.css'
-import {RefreshCw,ArrowUp,ArrowUpRight,Paperclip,CircleHelp,Database,FileSpreadsheet,Settings,Sparkles,Eye,Globe,NotebookPen,PencilLine,Bell,Pause,Square,EllipsisVertical,Logs,Maximize,ListFilter,Download,CodeXml,History,CheckCircle2,AlertCircle,Play,Bot,Route,Terminal,PanelLeft,GitFork,Search,Network,Braces,Activity,Workflow,Scan,Radio,FoldHorizontal,MessageSquare,
+import {RefreshCw,ArrowUp,ArrowUpRight,Paperclip,CircleHelp,Database,FileSpreadsheet,Settings,Sparkles,Eye,Globe,NotebookPen,PencilLine,Bell,Pause,Square,EllipsisVertical,Logs,Maximize,ListFilter,Download,CodeXml,History,CheckCircle2,AlertCircle,Play,Bot,Route,Terminal,PanelLeft,PanelTop,GitFork,Search,Network,Braces,Activity,Workflow,Scan,Radio,FoldHorizontal,MessageSquare,
   Folder,FolderOpen,FileCode2,FileText,Monitor,Server,BookOpen,Layers,Settings2,Cloud,FlaskConical} from 'lucide-react'
-const icons={RefreshCw,ArrowUp,ArrowUpRight,Paperclip,CircleHelp,Layers,Sparkles,CodeXml,Eye,Globe,NotebookPen,PencilLine,Play,AlertCircle,Bell,Pause,Square,EllipsisVertical,Logs,Maximize,ListFilter,Download,Settings2,FileText,History,Bot,Terminal,Route,BookOpen,PanelLeft,GitFork,Search,Network,Braces,Activity,Workflow,Scan,Radio,FoldHorizontal,FlaskConical,Folder,MessageSquare}
+const icons={RefreshCw,ArrowUp,ArrowUpRight,Paperclip,CircleHelp,Layers,Sparkles,CodeXml,Eye,Globe,NotebookPen,PencilLine,Play,AlertCircle,Bell,Pause,Square,EllipsisVertical,Logs,Maximize,ListFilter,Download,Settings2,FileText,History,Bot,Terminal,Route,BookOpen,PanelLeft,PanelTop,GitFork,Search,Network,Braces,Activity,Workflow,Scan,Radio,FoldHorizontal,FlaskConical,Folder,MessageSquare}
 window.argumentChanges=argumentChanges
 window.journalCopy=journalCopy
 window.stepLook=stepLook
@@ -187,11 +196,26 @@ window.createBranchFlow=(host,changed)=>{
 }
 
 import {executionGroups} from './activity.mjs'
+const useRecordedMap=groups=>groups.length===1&&!groups[0].excel
+window.observations.useRecordedMap=useRecordedMap
 function TraceOverview(props){
  const {items,layer,go,focus,onSelect}=props
- if(layer===0&&!props.archived&&!items[0]?.runtime&&window.codeBranchDesktop)return <UnifiedMap {...props}><Engineering {...props}/></UnifiedMap>
+ if(layer>0&&props.businessStep)return <BusinessStepDetail {...props}/>
+ if(layer>0&&typeof props.runtimeFlow==='string'&&!focus?.staticOnly)return <div className="step-deep">
+   <div className="deep-content"><section className="deep-section">
+     <p>Chọn một bước trong sơ đồ từ mã để xem chi tiết.</p>
+     <button type="button" className="deep-back" onClick={()=>go(0)}>Về sơ đồ</button>
+   </section></div>
+ </div>
+ if(layer===0&&!items[0]?.runtime&&window.codeBranchDesktop)return <UnifiedMap key={items[0]?.review?.key||props.projectId} {...props}><Engineering {...props}/></UnifiedMap>
  if(layer!==0||!items[0]?.runtime)return <Engineering {...props}/>
  const groups=executionGroups(items)
+ const diagram=useRecordedMap(groups)?<RecordedMindMap group={groups[0]} focus={focus} onSelect={onSelect}/>:
+   <RecordedPaths groups={groups} focus={focus} go={go} onSelect={onSelect}/>
+ return window.codeBranchDesktop?<UnifiedMap key={props.projectId} {...props} recordedDiagram={diagram}/>:diagram
+}
+
+function RecordedPaths({groups,focus,go,onSelect}){
  const group=groups.find(g=>g.calls.includes(focus))
  let step=focus
  while(group&&step&&step!==group.root&&!group.steps.some(s=>s.calls.includes(step))){
@@ -200,6 +224,46 @@ function TraceOverview(props){
  const representative=group?.steps.find(s=>s.calls.includes(step))?.event||step
  return <div className="run-overview"><BusinessMap groups={groups} go={go} focus={representative} onSelect={onSelect}/></div>
 }
+
+function RecordedMindMap({group,focus,onSelect}){
+ const {root,calls,steps,outcome}=group
+ const {canvas,startPan,resetView}=useDiagramPan(root.run)
+ const schedule=root.fn==='get_upcoming_session'&&root.file?.endsWith('/schedule/student/upcoming/router.py')
+ const label=call=>{
+   if(schedule){
+     if(call.fn==='get_upcoming_session'&&call.parentCall===root.id)return 'Xử lý lịch học'
+     if(call.fn==='get_student_grade')return 'Tra khối lớp'
+     if(call.fn==='get_first_unfinished_assignment')return 'Tìm buổi học chưa hoàn thành'
+   }
+   return steps.find(step=>step.event===call)?.label||call.fn+'()'
+ }
+ const ancestors=new Set()
+ const byId=new Map(calls.map(call=>[call.id,call]))
+ for(let call=byId.get(focus?.id);call&&!ancestors.has(call.id);call=byId.get(call.parentCall)){
+   ancestors.add(call.id)
+ }
+ const colors=['#5263b6','#16796e','#a75228','#a13e73']
+ const topics=calls.filter(call=>call.parentCall===root.id).map((call,i)=>{
+   const children=calls.filter(child=>child.parentCall===call.id)
+   const selected=ancestors.has(call.id)?byId.get(focus?.id):null
+   const visible=children.slice(0,5)
+   if(selected&&selected!==call&&!visible.includes(selected))visible.push(selected)
+   return {id:'call-'+call.id,label:label(call),Icon:CodeXml,color:colors[i%colors.length],
+     sub:'#'+call.order+' · '+call.file.split('/').at(-1),
+     leaves:visible.map(child=>({id:'call-'+child.id,label:label(child)}))}
+ })
+ topics.push({id:'outcome',label:'Kết quả handler',Icon:root.failed?AlertCircle:CheckCircle2,
+   color:root.failed?'#a13e73':'#16796e',sub:root.result==='•••'?'Đã trả về · Giá trị đã che':outcome,leaves:[]})
+ const pick=focus?.id===root.id?'start':focus?'call-'+focus.id:undefined
+ const show=id=>onSelect(id==='start'||id==='outcome'?root:byId.get(id.slice(5)))
+ return <div className="bm-canvas recorded-map" ref={canvas} onPointerDown={startPan}>
+   <MindMap topics={topics} title={schedule?'Lịch học sắp tới':group.title} RootIcon={Play}
+     caption={calls.length+' lời gọi đã ghi'} pick={pick} show={show} resetView={resetView}/>
+ </div>
+}
+import {PythonCallPreview} from './python-trace.jsx'
+window.createPythonCallPreview=(host,flow)=>createRoot(host).render(<PythonCallPreview flow={flow}/>)
+
 window.createOverview=host=>{
  const root=createRoot(host)
  return props=>root.render(props?<TraceOverview key={!props.archived&&props.layer===0?props.projectId:props.focus?.run+'-'+props.layer} {...props}/>:null)

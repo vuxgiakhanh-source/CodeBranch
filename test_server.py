@@ -8,6 +8,48 @@ import server
 
 
 class TestCodeBranch(unittest.TestCase):
+    def test_completed_paths_by_project_thread_and_turn(self):
+        from codex_chat import format_messages, confirmed_files
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            format_messages([dict(id='turn', status='completed', items=[
+                dict(type='userMessage', id='u', content=[dict(type='text', text='edit')]),
+                dict(type='fileChange', status='completed', changes=[dict(path='a'),dict(path='../outside')]),
+                dict(type='fileChange', status='failed', changes=[dict(path='b')]),
+                dict(type='agentMessage', id='a', text='done')])],root,'thread')
+            self.assertEqual(confirmed_files(root,'thread','turn'), ('a',))
+            self.assertFalse(confirmed_files(root/'other','thread','turn'))
+            self.assertFalse(confirmed_files(root,'other','turn'))
+            self.assertFalse(confirmed_files(root,'thread','other'))
+
+
+    def test_jsx_text_and_type_property_do_not_hide_valid_functions(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(server,'MODULES',Path(tmp)):
+            root=Path(tmp)
+            (root/'screen.tsx').write_text('export function Page(){return <p title="A & B">A & B</p>}')
+            (root/'service.ts').write_text('type State={\n digest: string\n in_progress: boolean\n}\nexport function busy(s:State){return s.in_progress}')
+            (root/'bad.ts').write_text('function invalid( {')
+            index,_=server.scan()
+            self.assertEqual(index['errors'],['bad.ts'])
+            self.assertEqual({r[1] for r in index['rows']},{'Page','busy'})
+
+    def test_feed_codex_stream_reports_measured_counts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log=Path(tmp)/'trace.jsonl'
+            result=json.dumps(dict(chunk_id='x',exit_code=0,output='private\nℹ tests 4\nℹ pass 4\nℹ fail 0'))
+            rows=[dict(type='custom_tool_call',name='exec',input='text(await tools.exec_command({cmd:"node --test audit.test.mjs"}))'),
+                  dict(type='custom_tool_call_output',output=[dict(text=result)])]
+            log.write_text(''.join(json.dumps(dict(type='response_item',payload=dict(row,call_id='x')))+'\n' for row in rows))
+            feed=server.Feed()
+            feed.read(log)
+            self.assertEqual(feed.events[0]['testSummary'],'4 test · 4 đạt · 0 lỗi')
+            self.assertNotIn('private',str(feed.events))
+
+    def test_project_selection_reports_the_committed_snapshot(self):
+        project = {'key': 'previous', 'auto': False, 'files': {'example.py': 'M'}}
+        with patch.object(server, 'snapshot', {'project': project}), patch.object(server, 'requested', 'next'):
+            self.assertEqual(server.read_api('/api/project-selection'), (200, {'key': 'previous', 'auto': False}))
+
     def test_static_calls_resolve_import_and_same_class_without_guessing(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(server,'MODULES',Path(tmp)):
             (Path(tmp)/'io.py').write_text('def read(): pass\n')
@@ -63,7 +105,8 @@ def example(student_id: int, flag=False, token='secret'):
         patch_text = ('*** Begin Patch\n*** Update File: backend/app/modules/a.py\n'
                       '@@\n+    return 20\n*** End Patch')
         self.assertFalse(server.patch_lines(dict(name='exec',input='Get-Content a.py')))
-        files = server.patch_lines(dict(name='exec',input='await tools.apply_patch(\x60'+patch_text+'\x60)'))
+        with patch.object(server,'MODULES',server.ROOT/'backend/app/modules'):
+            files = server.patch_lines(dict(name='exec',input='await tools.apply_patch(\x60'+patch_text+'\x60)'))
         now = server.time.time()
         def match(path, text, age=0):
             event = dict(time=now,file=path)
@@ -151,6 +194,11 @@ def example(student_id: int, flag=False, token='secret'):
             'd.java':'class A { int greet(){ return 1; }\n int main(){return greet();} }',
             'e.go':'package main\nfunc greet() int {return 1}\nfunc main(){greet()}\n',
             'f.jsx':'function View(){return <span>hello</span>}\nfunction main(){return View()}',
+            'g.rs':'fn greet() -> i32 {1} fn main() {greet();}',
+            'h.cs':'class A { int greet() => 1; int main() { return greet(); } }',
+            'i.php':'<?php function greet(): int {return 1;} function main(): int {return greet();}',
+            'j.c':'int greet(void){return 1;} int main(void){return greet();}',
+            'k.cpp':'int greet(){return 1;} int main(){return greet();}',
         }
         with tempfile.TemporaryDirectory() as tmp,patch.object(server,'MODULES',Path(tmp)):
             for file,code in examples.items():
@@ -158,12 +206,30 @@ def example(student_id: int, flag=False, token='secret'):
             functions=[]
             index,before=server.scan(functions=functions)
             self.assertEqual(index['errors'],[])
-            self.assertEqual(len(index['rows']),12)
-            self.assertEqual(len(index['calls']),6)
+            self.assertEqual(len(index['rows']),2*len(examples))
+            self.assertEqual(len(index['calls']),len(examples))
             self.assertTrue(all(f['summary'] for f in functions))
             (Path(tmp)/'a.js').write_text(examples['a.js'].replace('return name','return name.trim()'))
             _,after=server.scan()
             self.assertEqual([c['name'] for c in server.changes(before,after,[])],['greet'])
+
+    def test_claude_tools_share_the_prompt_turn(self):
+        from ai_sources import ClaudeFeed
+        feed=ClaudeFeed()
+        root=Path.cwd()
+        def row(kind,content,**extra):
+            feed.ingest(dict(type=kind,cwd=str(root),timestamp='2026-12-16T00:00:00Z',
+                             message=dict(content=content),**extra),root)
+        def tool(key):
+            return [dict(type='tool_use',id=key,name='PowerShell',input=dict(command='dir'))]
+        row('user','first',promptId='p1')
+        row('assistant',tool('a'))
+        row('user',[dict(type='tool_result',tool_use_id='a')],promptId='p1')
+        row('assistant',tool('b'))
+        row('user','second',promptId='p2')
+        row('assistant',tool('c'))
+        self.assertEqual([(e['id'],e['task'],e['label']) for e in reversed(feed.events)],
+                         [('a','p1','Chạy lệnh'),('b','p1','Chạy lệnh'),('c','p2','Chạy lệnh')])
 
     def test_claude_tool_metadata(self):
         from ai_sources import ClaudeFeed
@@ -176,6 +242,8 @@ def example(student_id: int, flag=False, token='secret'):
             self.assertTrue(feed.events[0]['failed'])
             self.assertEqual(feed.events[0]['file'],'src/main.ts')
             self.assertNotIn('private',str(feed.events))
+            ingest(dict(type='tool_use',name='PowerShell',id='2',input=dict(command='npm.cmd test')))
+            self.assertEqual(feed.events[0]['test'],'npm.cmd test')
 
     def test_persisted_runs_are_scoped_and_update_in_place(self):
         from run_history import History
@@ -198,3 +266,13 @@ def example(student_id: int, flag=False, token='secret'):
             self.assertEqual(a.load(key)['events'][0]['exit'],0)
             self.assertEqual(a.load(key)['changes'][0]['diff'],'+added')
             self.assertEqual(b.load(other['run'])['events'][0]['label'],'B')
+
+class WatchTest(unittest.TestCase):
+    def test_watch_keeps_running_after_an_unexpected_error(self):
+        class Stop(BaseException):
+            pass
+        with patch.object(server, 'discover', side_effect=[ValueError('dòng hỏng'), {}, Stop()]) as discover, \
+                patch.object(server.time, 'sleep'), self.assertLogs('codebranch', 'ERROR'):
+            with self.assertRaises(Stop):
+                server.watch()
+        self.assertEqual(discover.call_count, 3)

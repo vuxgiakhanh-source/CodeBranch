@@ -7,6 +7,8 @@ import sys
 import time
 import uuid
 
+from multilang import EXTENSIONS
+
 
 def task_key(agent, event):
     if agent == 'Antigravity':
@@ -48,7 +50,7 @@ def record(agent, event):
     if not path:
         return
     source = (Path(event.get('cwd') or os.getcwd()) / path).resolve()
-    if source.suffix.lower() not in {'.py','.js','.mjs','.cjs','.jsx','.ts','.tsx','.java','.go'} or not source.is_file() or source.stat().st_size > 4_000_000:
+    if source.suffix.lower() not in EXTENSIONS | {'.py'} or not source.is_file() or source.stat().st_size > 4_000_000:
         return
     digest = hashlib.sha256(source.read_bytes()).hexdigest()
     spool = Path(os.environ['LOCALAPPDATA']) / 'CodeBranch' / 'edits'

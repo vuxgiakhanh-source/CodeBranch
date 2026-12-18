@@ -5,11 +5,15 @@ a = Analysis(
     ['desktop.py'],
     pathex=[],
     binaries=[],
-    datas=[(file, '.') for file in ('analyze.cjs','business.cjs','index.html','app.js','flow.js','flow.css','CodeBranch.ico','THIRD_PARTY_NOTICES.txt')]
+    datas=[(file, '.') for file in (
+        'JavaLinks.java', 'analyze.cjs', 'business.cjs', 'index.html', 'app.js', 'flow.js', 'flow.css',
+        'CodeBranch.ico', 'THIRD_PARTY_NOTICES.txt',
+        'trace_run.py', 'trace_node.cjs', 'run_history.py', 'RUNTIME.md',
+    )]
         + [('node_modules/web-tree-sitter/'+name, 'node_modules/web-tree-sitter')
            for name in ('tree-sitter.js','tree-sitter.wasm','package.json','LICENSE')]
         + [('node_modules/tree-sitter-wasms/out/tree-sitter-'+lang+'.wasm','node_modules/tree-sitter-wasms/out')
-           for lang in ('javascript','typescript','tsx','go','java')],
+           for lang in ('javascript','typescript','tsx','go','java','rust','c_sharp','php','c','cpp')],
 
     hiddenimports=['webview.platforms.edgechromium'],
     hookspath=[],

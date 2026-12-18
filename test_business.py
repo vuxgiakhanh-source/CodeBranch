@@ -4,6 +4,201 @@ from unittest.mock import patch
 import desktop,server
 
 class BusinessTest(unittest.TestCase):
+    def test_tanstack_route_to_generated_sdk_and_nested_fastapi_router(self):
+        files = {
+            'web/tsconfig.json': '{/* comment */ "compilerOptions":{"paths":{"@/*":["./src/*"]}},}',
+            'web/src/routes/items.tsx': (
+                "import {createFileRoute} from '@tanstack/react-router';import useItems from '@/useItems';"
+                "export const Route=createFileRoute('/_layout/items')({component:Items});"
+                "function Items(){useItems();return <main/>}"),
+            'web/src/useItems.ts': (
+                "import {ItemsService} from '@/client';const useItems=()=>ItemsService.list();export default useItems;"),
+            'web/src/client/index.ts': "export {ItemsService} from './sdk';",
+            'web/src/client/sdk.ts': (
+                "export class ItemsService { static list(options?: Options){"
+                "return (options?.client ?? client).get({url:'/v1/items/'});}}"),
+            'api/main.py': (
+                "from fastapi import FastAPI\nfrom api.routers import parent\nfrom api.config import settings\n"
+                "app=FastAPI()\napp.include_router(parent,prefix=settings.PREFIX)\n"),
+            'api/config.py': 'class Settings:\n    PREFIX: str="/v1"\nsettings=Settings()\n',
+            'api/routers.py': (
+                "from fastapi import APIRouter\nfrom api import items\n"
+                "parent=APIRouter()\nparent.include_router(items.router)\n"),
+            'api/items.py': (
+                "from fastapi import APIRouter\nrouter=APIRouter(prefix='/items')\n"
+                "@router.get('/')\ndef list_items():\n    return []\n"),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, content in files.items():
+                target = root/name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(content, encoding='utf-8')
+            for args in (['init','-q'], ['add','.'],
+                         ['-c','user.name=Test','-c','user.email=test@example.invalid','commit','-qm','baseline']):
+                subprocess.run(['git',*args],cwd=root,check=True,capture_output=True)
+            with patch.object(server,'snapshot',{'project':{'key':'test','root':directory}}):
+                [flow] = desktop.DesktopAPI().business_flows('test')['flows']
+            self.assertEqual(flow['route'], '/items')
+            [request] = [row['http'] for group in flow['sourceGroups'] for row in group['rows'] if row.get('http')]
+            self.assertEqual(request['backend']['name'], 'list_items')
+            self.assertEqual(request['backend']['prefixDefaults'][0]['file'], 'api/config.py')
+
+    def test_navigation_route_with_imported_screen_has_static_overview(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            route = root/'app'/'(student)'/'student-exams'
+            route.mkdir(parents=True)
+            (root/'Sidebar.tsx').write_text(
+                "export const items=[{label:'Exam room',href:'/student-exams'}];",
+                encoding='utf-8',
+            )
+            (route/'page.tsx').write_text(
+                "import { ExamRoom } from './ExamRoom';"
+                "export default function Page(){return <ExamRoom/>}",
+                encoding='utf-8',
+            )
+            (route/'ExamRoom.tsx').write_text(
+                "import {ExamTable} from './ExamTable';"
+                "export function ExamRoom({title}: {title?: string}){"
+                "return <main>{formatTitle(title)}<ExamTable/></main>}"
+                "function formatTitle(title?: string){return title||'Exam room'}",
+                encoding='utf-8',
+            )
+            (route/'ExamTable.tsx').write_text(
+                "import {listExams} from './examService';"
+                "export function ExamTable(){useEffect(()=>{listExams()});return <ul/>}",
+                encoding='utf-8',
+            )
+            (route/'examService.ts').write_text(
+                "const base='/teacher/exams';"
+                "export async function listExams(){return (await authenticatedApi.get(`${base}/drafts`)).data}",
+                encoding='utf-8',
+            )
+            room = route/'[roomId]'
+            room.mkdir()
+            (room/'page.tsx').write_text("export {ExamRoom as default} from '../ExamRoom'",encoding='utf-8')
+            for args in (['init','-q'], ['add','.'],
+                         ['-c','user.name=Test','-c','user.email=test@example.invalid','commit','-qm','baseline']):
+                subprocess.run(['git',*args],cwd=root,check=True,capture_output=True)
+            with patch.object(server,'snapshot',{'project':{'key':'test','root':directory}}):
+                flows = {flow['route']:flow for flow in desktop.DesktopAPI().business_flows('test')['flows']}
+            flow = flows['/student-exams']
+            self.assertEqual(flow['title'], 'Exam room · /student-exams')
+            self.assertNotIn('api', flow)
+            self.assertEqual(flow['parts'][0]['source']['file'], 'app/(student)/student-exams/ExamRoom.tsx')
+            self.assertEqual(flow['parts'][0]['props'], [])
+            self.assertIn('title?: string', flow['parts'][0]['parameters']['code'])
+            self.assertEqual([(call['callee'],call['args']) for call in flow['parts'][0]['calls']],
+                             [('formatTitle',['title'])])
+            [group] = [group for group in flow['sourceGroups']
+                       if group['component']=='ExamTable' and group['label']=='Callback của useEffect']
+            [call] = group['rows']
+            self.assertEqual(call['label'], 'listExams')
+            self.assertEqual((call['http']['verb'],call['http']['endpoint']),('GET','/teacher/exams/drafts'))
+            reexport = flows['/student-exams/[roomId]']['sourceGroups'][0]['rows'][0]
+            self.assertEqual(reexport['target']['file'],'app/(student)/student-exams/ExamRoom.tsx')
+
+    def test_call_groups_split_success_error_and_finally(self):
+        page = """import {load,save} from './service'
+export function Items(){
+  async function refresh(){
+    start()
+    try {
+      const items = await load()
+      if (alive) setItems(items)
+    } catch { setFailed(true) } finally { done() }
+    later()
+  }
+  async function wrapped(){ try { setItems(await load()) } catch { failed = true } }
+  function chain(){ save().then(setItems).catch(() => { setFailed(true) }) }
+  function pair(){ save().then(value => setItems(value), () => {}) }
+  async function bare(){ setItems(await load()) }
+  return <main/>
+}
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root/'app'/'items').mkdir(parents=True)
+            (root/'app'/'items'/'page.tsx').write_text(
+                "import {Items} from './Items'\nexport default function Page(){return <Items/>}\n", encoding='utf-8')
+            (root/'app'/'items'/'Items.tsx').write_text(page, encoding='utf-8')
+            (root/'app'/'items'/'service.ts').write_text(
+                "export async function load(){return api.get('/items')}\n"
+                "export async function save(){return api.post('/items')}\n", encoding='utf-8')
+            for args in (['init','-q'], ['add','.'],
+                         ['-c','user.name=Test','-c','user.email=test@example.invalid','commit','-qm','baseline']):
+                subprocess.run(['git',*args],cwd=root,check=True,capture_output=True)
+            with patch.object(server,'snapshot',{'project':{'key':'test','root':directory}}):
+                [flow] = [flow for flow in desktop.DesktopAPI().business_flows('test')['flows']
+                    if any(group['label']=='refresh()' for group in flow.get('sourceGroups',[]))]
+        parts = {group['label']:[(row['label'],row.get('flow',{}).get('part')) for row in group['rows']]
+                 for group in flow['sourceGroups']}
+        self.assertEqual(parts['refresh()'], [('start',None),('load','before'),('setItems','ok'),
+                                              ('setFailed','fail'),('done','finally'),('later',None)])
+        [refresh] = [group for group in flow['sourceGroups'] if group['label']=='refresh()']
+        self.assertEqual(refresh['rows'][2]['context'], 'nếu alive')
+        self.assertEqual(parts['wrapped()'], [('setItems','ok'),('load','before'),
+                                              ('Khối catch không gọi hàm nào','fail')])
+        self.assertEqual(parts['chain()'], [('save','before'),('setItems','ok'),('setFailed','fail')])
+        self.assertEqual(parts['pair()'], [('save','before'),('setItems','ok'),
+                                           ('Hàm xử lý lỗi không gọi hàm nào','fail')])
+        self.assertEqual(parts['bare()'], [('setItems',None),('load',None)])
+
+    def test_diagram_layout_is_kept_per_project_and_diagram(self):
+        with tempfile.TemporaryDirectory() as directory:
+            api = desktop.DesktopAPI(Path(directory))
+            self.assertEqual(api.diagram_layout('abc123'), {})
+            self.assertTrue(api.diagram_layout('abc123', 'page', {'/Lịch học': {'x': 900, 'y': -40.5}}))
+            self.assertTrue(api.diagram_layout('abc123', 'other', {'start': {'x': 1, 'y': 2}}))
+            reopened = desktop.DesktopAPI(Path(directory))
+            self.assertEqual(reopened.diagram_layout('abc123')['page'], {'/Lịch học': {'x': 900, 'y': -40.5}})
+            self.assertEqual(reopened.diagram_layout('def456'), {})
+            self.assertFalse(api.diagram_layout('abc123', 'page', {'start': {'x': float('nan'), 'y': 0}}))
+            self.assertEqual(api.diagram_layout('../abc'), {})
+            self.assertTrue(api.diagram_layout('abc123', 'page', {}))
+            self.assertEqual(list(api.diagram_layout('abc123')), ['other'])
+
+    def test_resolves_only_registered_webview_method(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root/'app.js').write_text(
+                "async function open(){await window.pywebview.api.open_diff();"
+                "await window.pywebview.api.missing();}"
+            )
+            (root/'desktop.py').write_text(
+                "import webview\nfrom worker import read_diff\n"
+                "class DesktopAPI:\n    def open_diff(self):\n        return read_diff()\n"
+                "webview.create_window('Test', js_api=DesktopAPI())\n"
+            )
+            (root/'worker.py').write_text(
+                "def load():\n    return []\n"
+                "def read_diff(models=False):\n"
+                "    if models:\n        return deferred(None)\n"
+                "    return next((deferred(item) for item in load()), None)\n"
+                "def deferred(item):\n    return item\n"
+            )
+            for args in (
+                ['init','-q'], ['add','.'],
+                ['-c','user.name=Test','-c','user.email=test@example.invalid','commit','-qm','baseline'],
+            ):
+                subprocess.run(['git',*args],cwd=root,check=True,capture_output=True)
+            with patch.object(server,'snapshot',{'project':{'key':'test','root':directory}}):
+                [flow] = desktop.DesktopAPI().business_flows('test')['flows']
+                source = (root/'desktop.py').read_text().replace(
+                    "webview.create_window('Test', js_api=DesktopAPI())", "api = DesktopAPI()\nwebview.create_window('Test', js_api=api)")
+                (root/'desktop.py').write_text(source)
+                (root/'added.py').write_text('def extra(): pass\n')
+                through_variable = desktop.DesktopAPI().business_flows('test')
+            self.assertEqual([item['fn'] for item in through_variable['flows']], ['open_diff'])
+            self.assertEqual(through_variable['newFiles'], ['added.py'])
+            self.assertEqual((flow['fn'],flow['request']['file']),('open_diff','app.js'))
+            self.assertEqual((flow['signature']['file'],flow['signature']['line']),('desktop.py',4))
+            self.assertEqual(flow['registration']['line'],6)
+            [read] = flow['pythonCalls']
+            [load] = read['children']
+            self.assertEqual((read['target']['file'],read['name'],load['name']),('worker.py','read_diff','load'))
+
     def test_worktree_import(self):
         with tempfile.TemporaryDirectory() as directory:
             base=Path(directory)
@@ -28,6 +223,323 @@ export function Page(){async function load(){try {const data=await service.getMe
                 update=read('test',original['version'])
                 edges=update['flows'][0]['edges']
                 self.assertEqual([e['target'] for e in edges if e['fresh']],['new.ts'])
+                link=next(e for e in edges if e['target']=='new.ts')
+                self.assertEqual((link['file'],link['line'],link['code']),('Page.tsx',1,"import {value} from './new'"))
                 page.write_text(source)
                 final=read('test',update['version'])
                 self.assertFalse(any(e['fresh'] for e in final['flows'][0]['edges']))
+                (base/'OverviewPage.tsx').write_text(
+                    'export function OverviewPage(){return <Card title="Report"><button>Open</button></Card>}'
+                )
+                overview=next(flow for flow in read('test',final['version'])['flows']
+                              if flow['file']=='OverviewPage.tsx')
+                self.assertNotIn('api',overview)
+                self.assertEqual(overview['parts'][0]['label'],'Report')
+                self.assertEqual(overview['parts'][0]['fields'][0]['label'],'Open')
+
+
+    def test_promise_failure_scope(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root/'service.ts').write_text("export function load(){return api.get('/totals')}")
+            for page, chain in {
+                'ThenPage': 'load().then(show, fail)',
+                'CatchPage': 'load().then(show).catch(fail)',
+            }.items():
+                (root/(page+'.tsx')).write_text(
+                    "import { load } from './service'\n"
+                    f"export function {page}(){{ {chain}; return <main/> }}"
+                )
+            for args in (
+                ['init','-q'], ['add','.'],
+                ['-c','user.name=Test','-c','user.email=test@example.invalid','commit','-qm','baseline'],
+            ):
+                subprocess.run(['git',*args],cwd=root,check=True,capture_output=True)
+            with patch.object(server,'snapshot',{'project':{'key':'test','root':directory}}):
+                flows=desktop.DesktopAPI().business_flows('test')['flows']
+            self.assertEqual({flow['file']:flow['promiseError'] for flow in flows},
+                             {'ThenPage.tsx':'then-rejection','CatchPage.tsx':'chain-catch'})
+
+
+    def test_attaches_only_unique_registered_fastapi_route(self):
+        from business_routes import attach_fastapi_routes
+
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            (root/'app').mkdir()
+            (root/'app'/'main.py').write_text(
+                "from fastapi import FastAPI\nfrom app.routes import router\n"
+                "app=FastAPI()\napp.include_router(router, prefix='/v1')\n")
+            (root/'app'/'routes.py').write_text(
+                "from fastapi import APIRouter, Depends\nrouter=APIRouter(prefix='/student')\n"
+                "@router.get('/totals')\ndef totals(limit: int = 10, *, service=Depends(get_service)):\n    return service.get_totals()\n"
+                "@router.post('/totals')\ndef create():\n    return service.create()\n")
+            (root/'app'/'unmounted.py').write_text(
+                "from fastapi import APIRouter\nrouter=APIRouter(prefix='/v1/student')\n"
+                "@router.get('/totals')\ndef unused():\n    return other()\n")
+            files=['app/main.py','app/routes.py','app/unmounted.py']
+            flows=[dict(api=True,verb='GET',endpoint='/v1/student/totals'),
+                   dict(api=True,verb='GET',endpoint='/student/totals')]
+            attach_fastapi_routes(root,files,flows)
+            self.assertEqual(flows[0]['backend']['name'],'totals')
+            self.assertEqual(flows[0]['backend']['handler']['file'],'app/routes.py')
+            self.assertEqual(
+                [param['code'] for param in flows[0]['backend']['parameters']],
+                ['limit: int = 10', 'service = Depends(get_service)'])
+            self.assertEqual(flows[0]['backend']['registration']['line'],4)
+            self.assertNotIn('backend',flows[1])
+
+            with (root/'app'/'main.py').open('a') as stream:
+                stream.write("app.include_router(router, prefix='/v1')\n")
+            ambiguous=dict(api=True,verb='GET',endpoint='/v1/student/totals')
+            attach_fastapi_routes(root,files,[ambiguous])
+            self.assertTrue(ambiguous['backendAmbiguous'])
+            self.assertNotIn('backend',ambiguous)
+
+
+class BackendTraceTests(unittest.TestCase):
+    def build(self, files):
+        from business_backend import attach_backend_calls
+        from business_routes import attach_fastapi_routes
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            for name,source in files.items():
+                (root/name).parent.mkdir(parents=True,exist_ok=True)
+                (root/name).write_text(source,encoding='utf8')
+            flow=dict(api=True,verb='POST',endpoint='/orders/{id}')
+            attach_fastapi_routes(root,list(files),[flow])
+            attach_backend_calls(root,list(files),[flow])
+            return flow
+
+    base={
+        'app/__init__.py':'',
+        'app/models.py':"""class Base: pass
+class Order(Base):
+    '''Đơn hàng. Chi tiết khác.'''
+    __tablename__ = 'orders'
+class Log(Base):
+    __tablename__ = 'logs'
+""",
+        'app/repo.py':"""from sqlalchemy import insert, select
+from sqlalchemy.orm import Session
+from .models import Log, Order
+class OrderRepository:
+    def __init__(self, db: Session): self.db = db
+    def find(self, order_id):
+        return self.db.scalar(select(Order).where(Order.id == order_id))
+    def log(self, order_id):
+        self.db.execute(insert(Log).values(order_id=order_id))
+    def unused(self): self.db.execute(insert(Order))
+""",
+        'app/service.py':"""from . import rules
+from .repo import OrderRepository
+class OrderService:
+    def __init__(self, repo: OrderRepository, mystery): self.repo = repo; self.mystery = mystery
+    def pay(self, order_id):
+        order = self.repo.find(order_id)
+        order.total = rules.total(order)
+        self.repo.log(order_id)
+        self.mystery.run()
+        return self.pay(order_id)
+""",
+        'app/rules.py':'def total(order): return 1\n',
+        'app/main.py':"""from typing import Annotated
+from fastapi import Depends, FastAPI
+from sqlalchemy.orm import Session
+from .repo import OrderRepository
+from .service import OrderService
+app = FastAPI()
+def get_db(): yield None
+def current_user(): return 1
+def get_service(db: Annotated[Session, Depends(get_db)]) -> OrderService:
+    return OrderService(OrderRepository(db), None)
+Service = Annotated[OrderService, Depends(get_service)]
+@app.post('/orders/{order_id}')
+def pay(order_id: int, service: Service, user: Annotated[int, Depends(current_user)]):
+    return service.pay(order_id)
+"""}
+
+    def test_follows_typed_calls_to_tables(self):
+        backend=self.build(self.base)['backend']
+        self.assertEqual([(c['kind'],c['owner'],c['name'],c['parent']) for c in backend['calls']],[
+            ('service','OrderService','pay',None),
+            ('data','OrderRepository','find','backend-0'),
+            ('rule','','total','backend-0'),
+            ('data','OrderRepository','log','backend-0')])
+        self.assertEqual({t['name']:t['ops'] for t in backend['tables']},{'orders':['Đọc','Sửa'],'logs':['Thêm']})
+        self.assertEqual(next(t for t in backend['tables'] if t['name']=='orders')['detail'],'Đơn hàng')
+        self.assertEqual([g['name'] for g in backend['guards']],['current_user'])
+        # An untyped collaborator is reported, never guessed.
+        self.assertEqual([u['code'] for u in backend['unresolved']],['self.mystery.run()'])
+
+    def test_files_behind_the_handler_carry_hashes(self):
+        flow=self.build(self.base)
+        self.assertIn('app/service.py',flow['backend']['files'])
+        self.assertTrue(set(flow['backend']['files'])<=set(flow['hashes']))
+
+
+class JavaFXFlowTests(unittest.TestCase):
+    def test_compiler_links_overloads_local_variables_callbacks_and_repeated_calls(self):
+        from business_javafx import javafx_flows
+        from java_links import java_command
+        if not java_command():
+            self.skipTest('Compiler integration requires JDK 17+')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            folder = root / 'src/main/java/ui'
+            folder.mkdir(parents=True)
+            (folder/'View.java').write_text('''package ui;
+class View {
+    void setOnAction(Runnable callback) {}
+    void load() {
+        Helper h = new Helper();
+        h.go("first");
+        h.go("again");
+        setOnAction(() -> {
+            h.go(1);
+            try { check(); } catch (IllegalArgumentException ex) { check(); throw ex; }
+        });
+    }
+    void check() { throw new IllegalArgumentException(); }
+}
+class Helper {
+    void go(int i) { go("number"); }
+    void go(String text) { finish(); }
+    void finish() { go("cycle"); }
+}
+''', encoding='utf8')
+            (root/'ui.fxml').write_text('<Button xmlns:fx="http://javafx.com/fxml/1" '
+                                        'fx:controller="ui.View" onAction="#load"/>', encoding='utf8')
+            rows = javafx_flows(root,['src/main/java/ui/View.java','ui.fxml'])
+            flow, event = rows
+            self.assertTrue(flow['javaCompiler'])
+            self.assertFalse(flow['javaLimited'])
+            first, second = flow['javaCalls'][:2]
+            self.assertEqual(first['parameterTypes'], ['String'])
+            self.assertEqual(first['children'][0]['name'], 'finish')
+            self.assertTrue(second['repeated'])
+            self.assertTrue(event['dynamic'])
+            self.assertEqual(event['javaCalls'][0]['parameterTypes'], ['int'])
+            self.assertEqual([i['kind'] for i in event['signature']['issues']], ['catch','throw'])
+            self.assertEqual(event['javaCalls'][1]['issues'][0]['type'], 'IllegalArgumentException')
+            self.assertNotEqual(event['javaCalls'][1]['context'], 'Trong khối catch')
+            self.assertEqual(event['javaCalls'][2]['context'], 'Trong khối catch')
+
+
+    def test_logout_overloads_and_exceptions(self):
+        from business_javafx import javafx_flows
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sources = {
+                'admin.fxml': '<VBox xmlns:fx="http://javafx.com/fxml/1" fx:controller="ui.Admin">'
+                              '<Button onAction="#logout"/></VBox>',
+                'Admin.java': 'package ui; class Admin { void logout(){ Nav.get().home(); } }',
+                'Route.java': 'package ui; enum Route { HOME; String path(){return "home";} }',
+                'Nav.java': 'package ui; class Nav { static Nav get(){ if(false) throw new IllegalStateException(); return null; }'
+                            'void home(){ go(Route.HOME); go(unknown); } void go(String s){}'
+                            'void go(Route r){ show(r); } void show(Route r){ show(r.path()); }'
+                            'void show(String path){ try { load(); } catch(IOException e){ load(); throw new IllegalStateException(e); } }'
+                            'void load(){} }',
+            }
+            for path, code in sources.items():
+                (root/path).write_text(code, encoding='utf8')
+            flow, = javafx_flows(root, sources)
+            accessor, home = flow['javaCalls']
+            self.assertEqual(accessor['issues'][0]['type'], 'IllegalStateException')
+            go, = home['children']
+            route, = go['children']
+            path, = route['children']
+            self.assertEqual([item['name'] for item in [home, go, route, path]], ['home','go','show','show'])
+            self.assertEqual([(i['kind'],i['type']) for i in path['issues']],
+                             [('catch','IOException'),('throw','IllegalStateException')])
+            self.assertEqual([e['context'] for e in path['children']], ['', 'Trong khối catch'])
+
+
+    def test_repeated_controller_names_are_resolved_within_fxml_source_module(self):
+        from business_javafx import javafx_flows
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            files = []
+            for module in ('sample-a','sample-b'):
+                sources = {
+                    f'{module}/src/main/resources/view.fxml':
+                        '<VBox xmlns:fx="http://javafx.com/fxml/1" fx:controller="ui.View">'
+                        '<Button onAction="#open"/></VBox>',
+                    f'{module}/src/main/java/View.java':
+                        'package ui; class View { void open(){} }',
+                }
+                for name, content in sources.items():
+                    target = root/name
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text(content, encoding='utf-8')
+                    files.append(name)
+            flows = javafx_flows(root, files)
+            self.assertEqual(len(flows), 2)
+            for flow in flows:
+                self.assertEqual(flow['file'].split('/')[0], flow['signature']['file'].split('/')[0])
+
+    def test_explicit_fxml_binding_and_typed_java_calls(self):
+        from business_javafx import javafx_flows
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder).resolve()
+            sources={
+                'wallet.fxml': '<VBox xmlns:fx="http://javafx.com/fxml/1" fx:controller="ui.Wallet">'
+                    '<Button text="Deposit" onAction="#deposit"/><Button onAction="#missing"/></VBox>',
+                'Wallet.java': 'package ui; import service.WalletService; class Wallet {'
+                    'WalletService service; void deposit(){ if(valid()) service.deposit(amount()); }'
+                    'boolean valid(){ return true; } int amount(){ return 1; }}',
+                'WalletService.java': 'package service; class WalletService { void deposit(int amount){} }',
+                'Decoy.java': 'package other; class WalletService { void deposit(int amount){} }',
+            }
+            for name,source in sources.items():
+                (root/name).write_text(source,encoding='utf8')
+            flows=javafx_flows(root,sources)
+            self.assertEqual(len(flows),1)
+            flow=flows[0]
+            self.assertEqual(flow['title'],'Deposit')
+            self.assertEqual(flow['signature']['file'],'Wallet.java')
+            self.assertEqual([edge['name'] for edge in flow['javaCalls']],['valid','amount','deposit'])
+            edge=flow['javaCalls'][-1]
+            self.assertEqual(edge['target']['file'],'WalletService.java')
+            self.assertTrue(edge['context'])
+
+    def test_java_steps_follow_chains_and_keep_both_async_outcomes(self):
+        from business_javafx import javafx_flows
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder).resolve()
+            sources={
+                'login.fxml': '<VBox xmlns:fx="http://javafx.com/fxml/1" fx:controller="ui.Login">'
+                    '<Button text="Login" onAction="#login"/></VBox>',
+                'Login.java': 'package ui; class Login { Service service; void login(){'
+                    'service.send().thenAccept(it -> Fx.run(() -> { Navigator.getInstance().home(); }))'
+                    '.exceptionally(error -> { Alerts.show(error); return null; }); }}',
+                # A long first call must not use up the room of the steps after it.
+                'Service.java': 'package ui; class Service { Object send(){ '+' '.join(f'a{i}();' for i in range(30))+' return null; } '
+                    +' '.join(f'void a{i}(){{}}' for i in range(30))+' }',
+                'Fx.java': 'package ui; class Fx { static void run(Runnable task){} }',
+                'Navigator.java': 'package ui; class Navigator { static Navigator getInstance(){ return null; } void home(){} }',
+                'Alerts.java': 'package ui; class Alerts { static void show(Object error){} }',
+            }
+            for name,source in sources.items():
+                (root/name).write_text(source,encoding='utf8')
+            flow,=javafx_flows(root,sources)
+            self.assertEqual([(edge['name'],edge['context'].split(' ')[-2:]) for edge in flow['javaCalls']],
+                [('send',['']),('run',['thành','công']),('home',['thành','công']),('show',['báo','lỗi'])])
+
+    def test_route_parameters_match_by_position(self):
+        from business_routes import attach_fastapi_routes
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            (root/'main.py').write_text("""from fastapi import FastAPI
+app = FastAPI()
+@app.post('/exams/{exam_id}/start')
+def start(exam_id: int): pass
+@app.get('/exams/{exam_id}')
+def detail(exam_id: int): pass
+""",encoding='utf8')
+            flows=[dict(api=True,verb='POST',endpoint='/exams/{examId}/start'),
+                   dict(api=True,verb='GET',endpoint='/exams/{id}'),
+                   dict(api=True,verb='GET',endpoint='/exams/{id}/start')]
+            attach_fastapi_routes(root,['main.py'],flows)
+            self.assertEqual([f.get('backend',{}).get('name') for f in flows],['start','detail',None])

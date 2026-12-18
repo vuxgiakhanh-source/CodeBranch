@@ -858,7 +858,6 @@ aside .diff-summary{display:flex;align-items:center;gap:6px;margin:12px 0 4px;pa
 #mind .brand em {font-size:12px}
 #mind .primary button {padding:7px 15px}
 @media(min-width:1101px){
- #mind .bar :is(#stream,#people,#home){display:none}
  #mind:not(.compact) #history-list:not(.expanded){max-height:52vh}
 }
 @media(min-width:1001px){
