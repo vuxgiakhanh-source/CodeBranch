@@ -1,5 +1,7 @@
 # CodeBranch
 
+**[Hướng dẫn từ A đến Z bằng tiếng Việt · 29 ảnh thao tác trong app](docs/HUONG-DAN.md)**
+
 [English](README.md) · **Tiếng Việt** · [Giấy phép MIT](LICENSE)
 
 CodeBranch là ứng dụng Windows giúp bạn giao việc cho AI, xem mã đã đổi theo từng prompt và đối chiếu kết quả chạy hoặc kiểm thử. Từ **Chat → Trước / Sau → Kết quả**, bạn có thể mở từng bước để xem nghiệp vụ, hoạt động AI, kiến trúc và mã nguồn.

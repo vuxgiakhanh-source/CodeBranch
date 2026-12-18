@@ -1,5 +1,7 @@
 # CodeBranch
 
+**[Hướng dẫn từ A đến Z bằng tiếng Việt · 29 ảnh thao tác trong app](docs/HUONG-DAN.md)**
+
 **English** · [Tiếng Việt](README.vi.md) · [Quick start](#quick-start) · [Try it](#try-it-on-a-small-project) · [License](LICENSE)
 
 CodeBranch is a Windows desktop app for reviewing AI-assisted changes one prompt at a time. Ask an agent to edit a project, open the diff for its reply, then check which commands ran and what still needs testing.
