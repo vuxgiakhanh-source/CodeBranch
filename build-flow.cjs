@@ -25,4 +25,4 @@ for(const dir of [...modules].sort()){
 for(const name of ['tree-sitter-wasms','web-tree-sitter']){
   notices+='\n\n'+name+'\n'+fs.readFileSync('node_modules/'+name+'/LICENSE','utf8')
 }
-fs.writeFileSync('THIRD_PARTY_NOTICES.txt',notices)
+fs.writeFileSync('THIRD_PARTY_NOTICES.txt',notices.replace(/\r\n/g,'\n'))
