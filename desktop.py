@@ -352,7 +352,7 @@ class DesktopAPI:
         workspace = server.snapshot.get('project', {})
         if workspace.get('key') != project or not isinstance(file, str):
             return None
-        if Path(file).suffix.lower() not in {'.md', '.mdx', '.rst', '.css'}:
+        if Path(file).suffix.lower() not in {'.md', '.mdx', '.rst', '.css', '.ts', '.tsx', '.js', '.jsx', '.py', '.java', '.html', '.json', '.sql', '.fxml', '.vue', '.svelte'}:
             return None
         if not any(name == file for name, _ in workspace.get('files', ())):
             return None
@@ -424,7 +424,37 @@ class DesktopAPI:
         return ast.unparse(fn)
 
     def read(self, path):
-        return server.read_api(path)
+        status, data = server.read_api(path)
+        if path == '/api/project' and status == 200:
+            server.hidden_projects = self._hidden_projects()
+            data = dict(data, hiddenProjects=sorted(server.hidden_projects))
+        return status, data
+
+    def _hidden_projects(self):
+        prefs = read_chat_checkpoint(self._chat_storage / 'project-list.json')
+        return frozenset(key for key in prefs if prefs[key] is True)
+
+    def set_project_hidden(self, current, key, hidden):
+        with self._layout_lock:
+            project = server.snapshot.get('project', {})
+            if (project.get('key') != current or not isinstance(key, str)
+                    or key not in project.get('options', {}) or type(hidden) is not bool
+                    or (hidden and key == current)):
+                return {'error': 'Hãy kiểm tra lại dự án đang mở.'}
+            return self._save_project_visibility(key, hidden)
+
+    def _save_project_visibility(self, key, hidden):
+        keys = set(self._hidden_projects())
+        if hidden:
+            keys.add(key)
+        else:
+            keys.discard(key)
+        try:
+            write_chat_checkpoint(self._chat_storage / 'project-list.json', dict.fromkeys(keys, True))
+        except OSError:
+            return {'error': 'Không lưu được danh sách dự án.'}
+        server.hidden_projects = frozenset(keys)
+        return {'hiddenProjects': sorted(keys)}
 
     def choose_project_folder(self):
         import webview
@@ -433,7 +463,13 @@ class DesktopAPI:
         if not paths:
             return {}
         try:
-            return {'key': remember_root(paths[0])}
+            key = remember_root(paths[0])
+            with self._layout_lock:
+                if key in self._hidden_projects():
+                    result = self._save_project_visibility(key, False)
+                    if 'error' in result:
+                        return result
+            return {'key': key}
         except (OSError, ValueError, RuntimeError):
             return {'error': 'Không mở được thư mục đã chọn.'}
 
@@ -489,6 +525,20 @@ class DesktopAPI:
         thread = os.environ.get('CODEX_THREAD_ID', '')
         target = self.chat_resolve_thread(thread, add_project=False)
         return target if 'thread' in target else None
+
+    def chat_response_preview(self, project, thread):
+        from codex_turn import response_preview
+        workspace = server.snapshot.get('project', {})
+        if workspace.get('key') != project or not workspace.get('root') or not isinstance(thread, str):
+            return None
+        return response_preview(workspace['root'], thread)
+
+    def chat_interrupt(self, project, thread):
+        from codex_turn import interrupt_turn
+        workspace = server.snapshot.get('project', {})
+        if workspace.get('key') != project or not workspace.get('root') or not isinstance(thread, str):
+            return False
+        return interrupt_turn(workspace['root'], thread)
 
     def chat_history(self, expected=None, cursor=None, project=None):
         snapshot = server.snapshot
@@ -702,7 +752,9 @@ class DesktopAPI:
                 if entry is not None:
                     return record
                 items.append(dict(id=path.stem,title=record['result']['actions'][0]['label'],
-                                  source=scope[3],turn=scope[2][-8:],run=digest(project,scope[1],scope[2])))
+                                  source=scope[3],turn=scope[2][-8:],run=digest(project,scope[1],scope[2]),
+                                  changedFiles=[path for path in record['result'].get('changed', [])
+                                                if isinstance(path, str)]))
             except (OSError,ValueError,TypeError,KeyError,IndexError):
                 continue
         return items
@@ -875,10 +927,10 @@ class DesktopAPI:
         if files and any(not isinstance(f,str) or not Path(f).is_absolute() or not Path(f).is_file() for f in files):
             return {'error': 'Một tệp đã chọn không còn khả dụng.'}
         if thread is None:
-            return start_conversation(workspace['root'], message, model, files)
+            return start_conversation(workspace['root'], message, model, files, effort=target.get('effort', ''))
         if thread != snapshot.get('chatThread') and thread not in project_threads(workspace['root'], thread):
             return {'error': 'Phiên Codex không thuộc dự án đang xem. Tin chưa gửi.'}
-        return send_selection(workspace['root'], thread, message, model, files,
+        return send_selection(workspace['root'], thread, message, model, files, effort=target.get('effort', ''),
             still_selected=lambda: server.snapshot.get('project', {}).get('key') == workspace['key'])
 
     def chat_file_approval(self, project, thread, decision=None, token=None):
@@ -976,13 +1028,18 @@ def smoke_test():
                             time.sleep(.1)
                         else:
                             raise RuntimeError('History did not open results: '+str(window.evaluate_js("Array.from(document.querySelectorAll('.cb-audit'),d=>[d.open,d.querySelector('nav [aria-pressed=true]')?.innerText,d.querySelector('main')?.className])")))
-                        window.evaluate_js("document.querySelector('.brief-workspace:modal .review-tabs button:last-child').click()")
-                        time.sleep(.2)
-                        window.evaluate_js("document.querySelector('.brief-workspace:modal .review-options button:last-child').click()")
+                        if not window.evaluate_js('''(()=>{
+                            const buttons=[...document.querySelectorAll('.brief-workspace:modal .saved-title button')]
+                            const graph=buttons.find(button=>button.textContent.trim()==='Xem sơ đồ')
+                            graph?.click()
+                            return !!graph
+                        })()'''):
+                            raise RuntimeError('History did not expose the overview link')
                     for _ in range(30):
                         if window.evaluate_js("""(()=>{
                             const state=window.runSnapshot()
                             return !!state&&state.project===projectKey&&journalState===state&&
+                               document.querySelector('#run-layers button').getAttribute('aria-pressed')==='true'&&
                                new Set([...state.events,...state.changes].map(e=>e.run)).size===1
                         })()"""):
                             break
@@ -992,9 +1049,12 @@ def smoke_test():
                     window.evaluate_js("document.querySelector('[data-nav=stream]').click()")
                 if not window.evaluate_js("""(()=>{
                     document.querySelector('[data-nav=stream]').click()
-                    const send=(n,agent)=>window.syncTrace({agents:['A','B'],session:'sync',changes:[],events:[
-                        {agent,id:'same',run:agent,task:'task',label:'Đọc tệp',time:n,file:agent+'.py',state:'Đã phản hồi'}
-                    ]})
+                    const send=(n,agent)=>{
+                        const event={agent,id:'same',run:agent,task:'task',label:'Đọc tệp',time:n,
+                                     file:agent+'.py',state:'Đã phản hồi'}
+                        window.syncTrace({agents:['A','B'],session:'sync',changes:[],events:[event],
+                                          runs:[{id:agent,event,stamp:n,changedFiles:['src/changed.ts']}]})
+                    }
                     const summary=()=>document.querySelector('#trace-summary').textContent
                     send(1,'A')
                     const tabs=[...document.querySelectorAll('#run-layers button')]
@@ -1007,13 +1067,26 @@ def smoke_test():
                         b.click()
                         if(!summary().includes('A.py')||!b.offsetWidth||origin!==positions())return false
                     }
+                    const pointer=id=>document.querySelector(id).dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}))
+                    pointer('#run-search')
+                    pointer('#more-runs')
+                    pointer('#detail-zoom-slider')
+                    document.querySelector('.field').dispatchEvent(new WheelEvent('wheel',{bubbles:true}))
                     send(2,'B')
                     if(!summary().includes('B.py'))return false
                     document.querySelector('#pause-flow').click()
                     send(3,'A')
                     if(!summary().includes('B.py'))return false
                     document.querySelector('#resume-live').click()
-                    const ok=summary().includes('A.py')
+                    const search=document.querySelector('#run-search')
+                    const find=value=>{
+                        search.value=value
+                        search.dispatchEvent(new Event('input',{bubbles:true}))
+                        return document.querySelector('#history-list').textContent
+                    }
+                    const ok=summary().includes('A.py')&&find('changed.TS').includes('src/changed.ts')&&
+                             find('src/changed.ts').includes('src/changed.ts')
+                    find('')
                     document.querySelector('[data-nav=stream]').click()
                     return ok
                 })()"""):
@@ -1180,7 +1253,7 @@ def smoke_test():
                     if(toggle.getAttribute('aria-expanded')==='false')toggle.click()
                     const details=document.querySelector('#chat-target-details')
                     const summary=details.querySelector('summary')
-                    const project=document.querySelector('#chat-project')
+                    const project=document.querySelector('#chat-project-trigger')
                     if(details.open||project.getClientRects().length)return false
                     summary.click()
                     if(!details.open||!project.getClientRects().length)return false
@@ -1189,6 +1262,43 @@ def smoke_test():
                         && document.querySelector('#chat-composer').getClientRects().length>0
                 })()"""):
                     raise RuntimeError('Chat project and session controls did not collapse')
+                window.evaluate_js('''(()=>{
+                    const api=window.pywebview.api
+                    const original=api.chat_history
+                    const prefers=window.matchMedia
+                    window.matchMedia=query=>query==='(prefers-reduced-motion: reduce)'?{matches:false}:prefers.call(window,query)
+                    const threadId='00000000-0000-0000-0000-000000000920'
+                    const older={id:'old',role:'codex',text:'Saved history'}
+                    const fresh={id:'fresh',role:'codex',text:'**New** '+('response '.repeat(100))}
+                    let reads=0
+                    api.chat_history=async()=>({threadId,pending:[],cursor:[threadId,['test',++reads]],active:false,
+                        messages:reads===1?[older]:[older,fresh]})
+                    const log=document.querySelector('#chat-messages')
+                    const result={oldAnimated:false,started:false,finished:false,starts:0}
+                    let watching=false
+                    const observer=new MutationObserver(()=>{
+                        const old=log.querySelector('[data-message-id=old]')
+                        const next=log.querySelector('[data-message-id=fresh]')
+                        if(old?.querySelector('.chat-revealing'))result.oldAnimated=true
+                        if(next?.querySelector('.chat-revealing')&&!watching){
+                            watching=true;result.started=true;result.starts++
+                        }
+                        if(watching&&next?.querySelector('.chat-prose strong')?.textContent==='New'){
+                            watching=false;result.finished=true
+                        }
+                    })
+                    observer.observe(log,{childList:true,subtree:true,attributes:true})
+                    window.chatRevealSmoke={result,restore(){observer.disconnect();api.chat_history=original;window.matchMedia=prefers}}
+                    document.querySelector('#chat-reconnect').click()
+                })()''')
+                for _ in range(45):
+                    if window.evaluate_js('window.chatRevealSmoke.result.finished'):
+                        break
+                    time.sleep(.1)
+                reveal = window.evaluate_js('window.chatRevealSmoke.result')
+                window.evaluate_js('window.chatRevealSmoke.restore();delete window.chatRevealSmoke')
+                if reveal != {'oldAnimated': False, 'started': True, 'finished': True, 'starts': 1}:
+                    raise RuntimeError(f'Chat reveal failed: {reveal}')
                 window.evaluate_js("""(()=>{
                     const api=window.pywebview.api
                     const realSend=api.chat_send
@@ -1350,6 +1460,7 @@ if __name__ == '__main__':
                 server.DEFAULT_ROOT = Path(last).resolve()
                 server.requested = server.project_id(server.DEFAULT_ROOT)
         api = DesktopAPI(storage)
+        server.hidden_projects = api._hidden_projects()
         saved = restored_chat() if not testing else None
         if not testing and '--claude-chat' in sys.argv:
             project_key = server.project_id(server.DEFAULT_ROOT)

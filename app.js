@@ -34,46 +34,32 @@ function start(index,project){
    catch{window.getSelection().selectAllChildren(cmd);document.querySelector('#runtime-copy').textContent='Nhấn Ctrl+C'}
  }
 const root=document.getElementById('mind'),q=s=>root.querySelector(s)
-const comparisons=q('#saved-comparisons')
-let comparisonIndex=Promise.resolve([]), comparisonToken=0
-if(window.codeBranchDesktop&&window.pywebview?.api?.saved_comparisons){
- const key=project.key
- comparisonIndex=window.pywebview.api.saved_comparisons(key).catch(()=>[])
- comparisonIndex.then(items=>{
-   if(project.key!==key||!items?.length||!root.isConnected)return
-   for(const item of items){
-     const button=document.createElement('button')
-     const label=document.createElement('b'),sub=document.createElement('small')
-     button.dataset.entry=item.id
-     label.textContent=item.title
-     sub.textContent='Trước / Sau · '+item.source+' · '+item.turn
-     button.append(label,sub)
-     button.title=item.source+' · '+item.title+' · '+item.turn
-     button.onclick=async()=>{
-       if(selecting||reloading||key!==project.key)return
-       const request=requestNumber,token=++comparisonToken
-       const record=await window.pywebview.api.saved_comparisons(key,item.id).catch(()=>null)
-       if(token!==comparisonToken||request!==requestNumber||selecting||reloading||key!==project.key||!root.isConnected)return
-       if(!record?.result||record.scope?.[0]!==key){sub.textContent='Bản đã lưu không còn khả dụng';return}
-       const valid=()=>token===comparisonToken&&request===requestNumber&&!selecting&&!reloading&&key===project.key&&root.isConnected
-       const {scope,result}=record
-       const evidence=window.pywebview.api.history_evidence(key,item.run,scope[2],scope[3])
-         .then(data=>data?.scope?.slice(0,4).every((v,i)=>v===scope[i])?data:null).catch(()=>null)
-       window.openAudit({index,prefix:project.prefix,selection:{project:key},valid,tab:5,history:{
-         id:item.run,page:'compare',items:[],actor:item.source,record,evidence,
-         frozenFiles:result.changed||[],downloadLog
-       }})
-     }
-     comparisons.append(button)
-   }
-   comparisons.hidden=false
-   const filter=()=>{
-     const search=q('#run-search').value.toLowerCase().trim()
-     for(const b of comparisons.children)b.hidden=!b.title.toLowerCase().includes(search)
-   }
-   q('#run-search').addEventListener('input',filter)
-   filter()
- }).catch(()=>{})
+let comparisonEntries=[], comparisonToken=0
+const comparisonProject=project.key
+const comparisonIndex=window.codeBranchDesktop&&window.pywebview?.api?.saved_comparisons
+ ?window.pywebview.api.saved_comparisons(comparisonProject).catch(()=>[])
+ :Promise.resolve([])
+comparisonIndex.then(items=>{
+ if(project.key!==comparisonProject||!root.isConnected)return
+ comparisonEntries=items
+ if(mode==='stream')renderHistory()
+}).catch(()=>{})
+async function openArchivedComparison(item){
+ if(selecting||reloading||project.key!==comparisonProject)return
+ window.closeAudit?.()
+ const request=++requestNumber,token=++comparisonToken
+ const valid=()=>token===comparisonToken&&request===requestNumber&&!selecting&&!reloading&&project.key===comparisonProject&&root.isConnected
+ const api=window.pywebview.api
+ const record=await api.saved_comparisons(comparisonProject,item.id).catch(()=>null)
+ if(!valid())return
+ if(!record?.result||record.scope?.[0]!==comparisonProject)return
+ const {scope,result}=record
+ const evidence=api.history_evidence(comparisonProject,item.run,scope[2],scope[3])
+   .then(data=>data?.scope?.slice(0,4).every((value,i)=>value===scope[i])?data:null).catch(()=>null)
+ window.openAudit({index,prefix:project.prefix,selection:{project:comparisonProject},valid,tab:5,history:{
+   id:item.run,page:'compare',items:[],actor:item.source,record,evidence,
+   frozenFiles:result.changed||[],downloadLog
+ }})
 }
 const presentation=document.createElement('button')
 presentation.type='button'
@@ -323,6 +309,7 @@ dockTabs.forEach((button,i)=>button.onclick=()=>{
 })
 q('#dock-chat').hidden=!window.codeBranchDesktop
 function selectStep(event){
+ suspend()
  businessStep=null
  if(layerFocus!==event)q('#trace-match').replaceChildren()
  layerFocus=event
@@ -981,7 +968,7 @@ async function openRun(id,button,from=null,requestedLayer=1,summary=false){
      window.openAudit({index,prefix:project.prefix,selection:{project:data.project},valid,tab:5,history:{
        id,page:'compare',items,actor:data.agents.join(', '),downloadLog,prefix:project.prefix,
        record:data.comparison,evidence:data.evidence,
-       show(view,item){if(valid())openRun(id,button,item||null,1,false)}
+       show(view,item){if(valid())openRun(id,button,item||null,item?1:0,false)}
      }})
      return
      }
@@ -989,7 +976,7 @@ async function openRun(id,button,from=null,requestedLayer=1,summary=false){
    window.closePromptReview?.()
    q('#trace-match').replaceChildren()
    selectionPath=originEvent=businessStep=runtimeFlow=null
-   selectedRun=id;archived=data;frozen=false;level=1;layer=data.events[0]?.runtime?0:1;layerFocus=null
+   selectedRun=id;archived=data;frozen=false;level=1;layer=data.events[0]?.runtime?0:requestedLayer;layerFocus=null
    suspend();folds.clear();canvas.reset()
    if(mode!=='stream')switchTo('stream')
    setInspector(false)
@@ -997,10 +984,11 @@ async function openRun(id,button,from=null,requestedLayer=1,summary=false){
    viewTab('graph');drawTrace()
    fit()
    const items=all[0].items
-   const matched=from?matchingCalls(from,items,project.prefix):[]
-   const event=matched.length===1?matched[0]:items.filter(a=>a.runtime&&a.fn==='read_rows').at(-1)||items.find(a=>a.runtime&&a.crossFile)||items.find(a=>a.contract&&a.order===0)||items.find(a=>a.document)||items.find(a=>a.action)||window.keySteps(items).at(-1)||items.find(a=>!a.lifecycle)||items[0]
+   const exact=from?.run===id&&items.find(e=>window.observations.observationKey(e)===window.observations.observationKey(from))
+   const matched=from&&!exact?matchingCalls(from,items,project.prefix):[]
+   const event=exact||(matched.length===1?matched[0]:items.filter(a=>a.runtime&&a.fn==='read_rows').at(-1)||items.find(a=>a.runtime&&a.crossFile)||items.find(a=>a.contract&&a.order===0)||items.find(a=>a.document)||items.find(a=>a.action)||window.keySteps(items).at(-1)||items.find(a=>!a.lifecycle)||items[0])
    traceDetail({items,event},false)
-   if(from){
+   if(from&&!exact){
      chooseLayer(matched.length===1?requestedLayer:1,event)
      const call=from.runtime?from:matched[0]
      const parent=call?.parentCall!=null&&items.find(e=>e.runtime&&e.run===call.run&&e.id===call.parentCall)
@@ -1044,8 +1032,11 @@ function openResults(page='summary',errorsOnly=false){
      if(valid()&&item&&all[0]?.items.includes(item))chooseLayer(1,item)
    }}})
 }
+function historySearchText(value){
+ return String(value??'').toLowerCase().replaceAll('\\','/')
+}
 function renderHistory(){
- const list=q('#history-list'),query=q('#run-search').value.trim().toLowerCase()
+ const list=q('#history-list'),query=historySearchText(q('#run-search').value.trim())
  const context=q('#history-context')
  context.hidden=!query
  const watching=selectedRun||layerFocus?.run
@@ -1053,11 +1044,12 @@ function renderHistory(){
  const entries=stream.runs||[]
  const frag=document.createDocumentFragment()
  const full=query||list.classList.contains('expanded')
- for(const {id,event:e,stamp} of entries){
+ for(const {id,event:e,stamp,changedFiles=[]} of entries){
    if(!full&&frag.childNodes.length>=40&&id!==selectedRun)continue
    const info=window.explainActivity(e)
    if(!query&&id!==selectedRun&&!list.classList.contains('expanded')&&e.lifecycle&&!e.failed&&entries.some(r=>!r.event.lifecycle))continue
-   if(![id,window.runTitle(e),info.actor,info.heading,e.file].join(' ').toLowerCase().includes(query))continue
+   const found=query?changedFiles.filter(path=>historySearchText(path).includes(query)):[]
+   if(!found.length&&![id,window.runTitle(e),info.actor,info.heading,e.file].some(value=>historySearchText(value).includes(query)))continue
    const b=document.createElement('button')
    const title=document.createElement('b'),sub=document.createElement('small')
    const when=new Date(stamp*1000)
@@ -1067,8 +1059,30 @@ function renderHistory(){
    b.title='#'+id.slice(-6)+' · '+info.actor+' · '+info.heading+' · '+when.toLocaleString('vi-VN')
    b.setAttribute('aria-label',b.title)
    b.append(title,sub)
+   if(found.length){
+     const match=document.createElement('small')
+     match.textContent=found[0]+(found.length>1?' · +'+(found.length-1)+' tệp':'')
+     match.title=found.join('\n')
+     b.append(match)
+     b.setAttribute('aria-label',b.title+' · '+match.textContent)
+   }
    b.onclick=()=>openRun(id,b,null,1,true)
    frag.append(b)
+ }
+ if(full&&project.key===comparisonProject){
+   const runIds=new Set(entries.map(entry=>entry.id))
+   for(const item of comparisonEntries){
+     const found=query?(item.changedFiles||[]).filter(path=>historySearchText(path).includes(query)):[]
+     if(runIds.has(item.run)||!found.length&&![item.title,item.source,item.turn,item.run].some(value=>historySearchText(value).includes(query)))continue
+     const button=document.createElement('button')
+     const title=document.createElement('b'),sub=document.createElement('small')
+     title.textContent=item.title
+     sub.textContent=item.source+' · '+item.turn+' · '+(found[0]||'Bản đối chiếu đã lưu')
+     button.title=item.title+' · '+sub.textContent
+     button.append(title,sub)
+     button.onclick=()=>openArchivedComparison(item)
+     frag.append(button)
+   }
  }
  if(!frag.childNodes.length)frag.append(stream.runs===null?'Không lưu được lịch sử.':query?'Không tìm thấy lượt phù hợp.':'Chưa có lượt đã lưu.')
  list.replaceChildren(frag)
@@ -1610,6 +1624,8 @@ q('#close-journal').onclick=()=>{setJournal(false);if(q('#return').offsetParent)
 if(window.codeBranchDesktop){
  const toggle=q('#chat-toggle'),chat=q('#codex-chat'),messages=q('#chat-messages')
  const composer=q('#chat-composer'),input=q('#chat-text'),send=q('#chat-send'),feedback=q('#chat-status'),external=q('#chat-open-app')
+ const effort=q('#chat-effort')
+ let modelOptions={},chosenModel='',chosenEffort=''
  let thread=null,revision=0,timer,rendered=[],history=[],blocked=true
  const savedChat=window.restoredChatState||{}
  window.restoredChatState=null
@@ -2092,7 +2108,7 @@ if(window.codeBranchDesktop){
    growInput(box)
  }
  window.captureChatState=()=>{
-   if(draftThread)drafts.set(draftThread,{text:input.value,files,model:model.value})
+   if(draftThread)drafts.set(draftThread,{text:input.value,files,model:chosenModel,effort:chosenEffort})
    const pendingRecovery=new Map(recovery)
    for(const [id,pending] of outgoing)if(!pending.seen)pendingRecovery.set(id,pending.draft)
    const workspaces={...savedWorkspaces,[project.key]:{
@@ -2145,9 +2161,9 @@ if(window.codeBranchDesktop){
  recover.onclick=()=>{
    const prior=recovery.get(thread)
    if(!prior)return
-   if(input.value||files.length)recovery.set(thread,{text:input.value,files,model:model.value})
+   if(input.value||files.length)recovery.set(thread,{text:input.value,files,model:chosenModel,effort:chosenEffort})
    else recovery.delete(thread)
-   input.value=prior.text;files=prior.files;model.value=prior.model
+   input.value=prior.text;files=prior.files;restoreModel(prior)
    recover.hidden=!recovery.has(thread);drawFiles();input.focus()
  }
  function showNewChat(){
@@ -2225,7 +2241,21 @@ if(window.codeBranchDesktop){
      saveChatSoon()
    }
  }
- model.onchange=drawFiles
+ function restoreModel(draft){
+   chosenModel=draft?.model||''
+   chosenEffort=draft?.effort||''
+   model.value=chosenModel
+   const option=modelOptions[chosenModel]
+   const levels=option?.efforts||[]
+   const label=value=>value==='xhigh'?'Extra High':value[0].toUpperCase()+value.slice(1)
+   effort.replaceChildren(new Option(chosenModel?'Mặc định':'Suy luận',''))
+   for(const level of levels)effort.add(new Option(label(level),level))
+   effort.disabled=!levels.length
+   effort.title=!chosenModel?'Chọn model để chỉnh mức suy luận':'Mức suy luận'
+   effort.value=chosenEffort
+ }
+ model.onchange=()=>{restoreModel({model:model.value});drawFiles()}
+ effort.onchange=()=>{chosenEffort=effort.value;drawFiles()}
  attach.onclick=async()=>{
    const id=draftThread
    if(id===thread)pinChatThread(id)
@@ -2235,7 +2265,10 @@ if(window.codeBranchDesktop){
    }catch{feedback.textContent='Không mở được trình chọn tệp.'}
  }
  input.addEventListener('paste',async event=>{
-   const images=[...(event.clipboardData?.files||[])].filter(file=>file.type.startsWith('image/'))
+   const clipboard=event.clipboardData
+   const listed=[...(clipboard?.files||[])].filter(file=>file.type.startsWith('image/'))
+   const images=listed.length?listed:[...(clipboard?.items||[])]
+     .filter(item=>item.kind==='file'&&item.type.startsWith('image/')).map(item=>item.getAsFile()).filter(Boolean)
    if(!images.length||!draftThread||draftThread!==thread)return
    event.preventDefault()
    const id=draftThread
@@ -2254,7 +2287,7 @@ if(window.codeBranchDesktop){
  input.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229){e.preventDefault();if(!e.repeat)composer.requestSubmit()}}
  function leaveDraft(){
    if(!draftThread)return
-   drafts.set(draftThread,{text:input.value,files,model:model.value})
+   drafts.set(draftThread,{text:input.value,files,model:chosenModel,effort:chosenEffort})
    draftThread=null;input.value='';files=[];drawFiles()
  }
  function switchDraft(id){
@@ -2264,11 +2297,13 @@ if(window.codeBranchDesktop){
    const d=drafts.get(id)
    // Text typed while the session was still loading belongs to the session being opened.
    const typed=input.value
-   input.value=[d?.text,typed!==d?.text&&typed].filter(Boolean).join('\n');files=[...new Set([...d?.files||[],...files])];model.value=d?.model||'';drawFiles()
+   input.value=[d?.text,typed!==d?.text&&typed].filter(Boolean).join('\n');files=[...new Set([...d?.files||[],...files])];restoreModel(d);drawFiles()
  }
  drawFiles()
  window.pywebview.api.chat_models().then(options=>{
-   for(const [id,name] of Object.entries(options))model.add(new Option(name,id))
+   modelOptions=options
+   for(const [id,option] of Object.entries(options))model.add(new Option(option.name,id))
+   restoreModel({model:chosenModel,effort:chosenEffort})
    if(!Object.keys(options).length)model.options[0].text='Model phiên · chưa tải được danh sách'
  }).catch(()=>{model.options[0].text='Chưa tải được model'})
 
@@ -3116,6 +3151,29 @@ if(window.codeBranchDesktop){
    }
  }
  runSession.onchange=()=>{closePromptChanges();runSessions[provider.value]=runSession.value;runContent='';readRuns()}
+ function revealResponse(body,text,follow){
+   const html=body.innerHTML
+   const parts=typeof Intl.Segmenter==='function'
+     ?[...new Intl.Segmenter('vi',{granularity:'grapheme'}).segment(text)].map(part=>part.segment)
+     :Array.from(text)
+   const duration=Math.min(1600,Math.max(180,parts.length*9))
+   body.classList.add('chat-revealing')
+   body.textContent=''
+   let start,count=0
+   const frame=now=>{
+     if(!body.isConnected)return
+     start??=now
+     const next=Math.min(parts.length,Math.max(1,Math.ceil((now-start)/duration*parts.length)))
+     const stick=follow&&atBottom()
+     if(next>count){body.append(parts.slice(count,next).join(''));count=next}
+     if(count===parts.length){
+       body.innerHTML=html
+       body.classList.remove('chat-revealing')
+     }else setTimeout(()=>frame(performance.now()),24)
+     if(stick)messages.scrollTop=messages.scrollHeight
+   }
+   setTimeout(()=>frame(performance.now()),24)
+ }
  function renderChat(force=false){
      const pending=outgoing.get(thread)
      const conversation=pending&&!pending.seen?[...history,{role:'user',text:pending.payload,local:true,waiting:pending.waiting}]:history
@@ -3125,6 +3183,12 @@ if(window.codeBranchDesktop){
      if(keep===keys.length&&keep===rendered.length)return
      const follow=force||!rendered.length||atBottom()
      const target={provider:'codex',project:project.key,thread}
+     const visibleIds=new Set([...messages.children].map(article=>article.dataset.messageId))
+     const newest=conversation.at(-1)
+     const reveal=rendered.length>0&&newest?.role==='codex'&&newest.id&&newest.text&&
+       newest.text.length<=20000&&!visibleIds.has(newest.id)&&liveResponseItem!==newest.id&&
+       !matchMedia('(prefers-reduced-motion: reduce)').matches?newest:null
+     let revealBody
      const items=conversation.slice(keep).map(item=>{
        const article=document.createElement('article'),name=document.createElement('b'),body=document.createElement('div')
        article.className='chat-message '+item.role
@@ -3138,6 +3202,7 @@ if(window.codeBranchDesktop){
        if(item.local||item.pending)article.append(name)
        if(item.images?.length)article.append(renderChatImages(item,target))
        if(item.text)article.append(body)
+       if(item===reveal)revealBody=body
        if(item.role==='user'){
          const changes=reviewButton(item,target)
          article.onclick=event=>{
@@ -3198,6 +3263,7 @@ if(window.codeBranchDesktop){
        last.remove()
      }
      messages.append(...items)
+     if(revealBody)revealResponse(revealBody,reveal.text,follow)
      tailReview(messages)
      if(follow)messages.scrollTop=messages.scrollHeight
      latestChat.hidden=follow||atBottom()
@@ -3216,6 +3282,51 @@ if(window.codeBranchDesktop){
      reconnect.removeAttribute('aria-busy')
    }
  }
+ const stopChat=q('#chat-stop')
+ stopChat.onclick=async()=>{
+   const id=thread,key=project.key
+   try{
+     if(await window.pywebview.api.chat_interrupt(key,id)&&id===thread&&key===project.key){
+       stopChat.hidden=true
+       feedback.textContent='Đã yêu cầu Codex dừng lượt…'
+     }
+   }catch{}
+ }
+ const responsePreview=document.createElement('article')
+ responsePreview.className='chat-message codex'
+ responsePreview.hidden=true
+ const responseText=document.createElement('div')
+ responseText.className='chat-prose'
+ responseText.style.whiteSpace='pre-wrap'
+ responsePreview.append(responseText)
+ let previewBusy=false,previewThread=null,liveResponseItem=null
+ setInterval(async()=>{
+   const key=project.key,id=thread,current=revision
+   if(previewThread!==id||chat.hidden||provider.value!=='codex'){
+     responsePreview.remove()
+     stopChat.hidden=true
+     responseText.textContent=''
+     if(previewThread!==id)liveResponseItem=null
+     previewThread=id
+   }
+   if(previewBusy||chat.hidden||provider.value!=='codex'||!outgoing.has(id)||selecting||reloading)return
+   previewBusy=true
+   try{
+     const data=await window.pywebview.api.chat_response_preview(key,id)
+     if(current!==revision||key!==project.key||id!==thread||chat.hidden||
+        provider.value!=='codex'||!outgoing.has(id)||selecting||reloading)return
+     stopChat.hidden=!data?.canStop
+     if(!data?.text)return
+     const saved=history.find(item=>item.id===data.item&&item.turn===data.turn)
+     if(saved?.text===data.text){responsePreview.remove();return}
+     const follow=atBottom()
+     liveResponseItem=data.item
+     responseText.textContent=data.text
+     responsePreview.hidden=false
+     messages.append(responsePreview)
+     if(follow)messages.scrollTop=messages.scrollHeight
+   }catch{}finally{previewBusy=false}
+ },120)
  async function load(version,cursor=null,until=Date.now()+15000){
    if(version!==revision)return
    if(selecting||reloading){
@@ -3263,19 +3374,21 @@ if(window.codeBranchDesktop){
      if(sessions.options?.[0]&&!sessions.value)sessions.options[0].text='Tự theo dõi · '+thread.slice(-8)
      const sending=outgoing.get(thread)
      activeCodexThread=data.active?thread:null
-     blocked=!!data.imported||waiting.length>0||data.pending===null
+     blocked=!!data.imported||data.pending===null
      external.disabled=false;send.disabled=!!sending||blocked||selecting
      send.title='Gửi tới Codex · '+thread.slice(-8)
      send.setAttribute('aria-label',send.title)
      recover.hidden=!recovery.has(thread)
      history=[...data.messages,...waiting]
      if(sending){
-       if(data.messages.some(m=>m.role==='user'&&!sending.previous.has(m.id)&&m.text.trim()===sending.payload))sending.seen=true
+       const imageCount=sending.draft.files.filter(imageFile).length
+       if(data.messages.some(m=>m.role==='user'&&!sending.previous.has(m.id)&&
+         m.text.trim()===sending.payload&&(m.images?.length||0)===imageCount))sending.seen=true
        feedback.textContent=sending.seen?'Codex đã nhận tin · Đang xử lý…':sending.waiting?'Đang chờ lượt trước kết thúc…':'Đang gửi…'
      }
      if(!sending){
        input.disabled=data.imported
-       feedback.textContent=waiting.length?'Còn '+waiting.length+' tin trong hàng đợi. Mở trong Codex để kiểm tra.':
+       feedback.textContent=waiting.length?'Còn '+waiting.length+' tin trong hàng đợi Codex · Chưa xử lý':
          data.imported?'Lịch sử nhập từ bên ngoài · Chỉ xem.':data.pending===null?'Không đọc được trạng thái hàng đợi.':sendErrors.get(thread)||''
      }
      if(reconnect.disabled&&!feedback.textContent){
@@ -3298,16 +3411,22 @@ if(window.codeBranchDesktop){
  composer.onsubmit=async event=>{
    event.preventDefault()
    const message=input.value.trim(),id=thread
-   if(!message||!id||id!==draftThread||pasting)return
+   if(pasting){feedback.textContent='Ảnh đang được lưu. Chờ ảnh hiện trong bản nháp rồi gửi.';return}
+   if(!id||id!==draftThread){feedback.textContent='Chat đang đồng bộ phiên. Bản nháp chưa gửi.';return}
+   if(!message&&!files.some(imageFile)){feedback.textContent='Nhập tin nhắn hoặc đính kèm ảnh.';return}
    if(outgoing.has(id)){
      feedback.textContent='Đang xử lý tin trước. Bản nháp mới chưa gửi.'
      return
    }
-   if(send.disabled||blocked||selecting)return
+   if(send.disabled||blocked||selecting){
+     if(!feedback.textContent)feedback.textContent='Chat chưa sẵn sàng gửi. Bản nháp được giữ.'
+     return
+   }
    if(provider.value!=='codex')return
    pinChatThread(id)
    const target={provider:provider.value,project:project.key,thread:id===newChat?null:id}
-   const draft={text:input.value,files:[...files],model:model.value}
+   const draft={text:input.value,files:[...files],model:chosenModel,effort:chosenEffort}
+   if(chosenEffort)target.effort=chosenEffort
    const references=files.filter(file=>!imageFile(file))
    const pending={draft,waiting:activeCodexThread===id,previous:new Set(history.map(m=>m.id)),payload:message+(references.length?'\n\nTệp tham chiếu trên máy này:\n'+references.join('\n'):'')}
    const comparison=window.takeComparison(target)
@@ -3366,11 +3485,12 @@ if(window.codeBranchDesktop){
      window.finishComparison(target,result,comparison)
    approval.hidden=true
    outgoing.delete(id)
+   if(previewThread===id){responsePreview.remove();stopChat.hidden=true}
    saveChatSoon()
    const current=id===thread&&id===draftThread
    if(id===newChat&&result?.threadId){
      const next=result.threadId
-     const continuation=current?{text:input.value,files,model:model.value}:drafts.get(id)
+     const continuation=current?{text:input.value,files,model:chosenModel,effort:chosenEffort}:drafts.get(id)
      if(!result.sent&&!result.completed&&!pending.seen){
        if(continuation?.text||continuation?.files.length){
          drafts.set(next,continuation)
@@ -3388,17 +3508,17 @@ if(window.codeBranchDesktop){
    }
    if(!result?.completed&&!result?.sent&&!pending.seen){
      if(id===draftThread&&!input.value&&!files.length){
-       input.value=draft.text;files=draft.files;model.value=draft.model;drawFiles()
+       input.value=draft.text;files=draft.files;restoreModel(draft);drawFiles()
      }else recovery.set(id,draft)
    }
-   if(!result?.completed&&!pending.seen)sendErrors.set(id,result?.error||'Chưa xác nhận được kết quả.')
+   if(!result?.completed&&!pending.seen&&!result?.queued)sendErrors.set(id,result?.error||'Chưa xác nhận được kết quả.')
    if(!current||chat.hidden)return
    recover.hidden=!recovery.has(id)
    send.disabled=blocked
    if(id===newChat){
      showNewChat()
    }else if(result?.completed||pending.seen||result?.sent){
-     feedback.textContent='Đang đồng bộ kết quả…'
+     feedback.textContent=result?.queued?'Đã xếp hàng theo model của phiên · Đang đồng bộ…':'Đang đồng bộ kết quả…'
      clearTimeout(timer);load(++revision)
    }else{
      renderChat()
@@ -3569,9 +3689,6 @@ function reveal(){
  openCallGraph(n)
 }
 function suspend(){tracking=false;trackingUI()}
-root.addEventListener('pointerdown',e=>{if(e.target.closest('.field,.drawer,aside,.bar button:not(#return),#feed button,input'))suspend()},true)
-f.addEventListener('wheel',suspend)
-input.addEventListener('input',suspend)
 q('#track').onclick=()=>{if(frozen){frozen=false;signature='';if(held)window.syncTrace(held)}tracking=!tracking;if(tracking){businessStep=null;if(archived)restoreLive();selectedRun=null;root.querySelectorAll('.picked').forEach(el=>el.classList.remove('picked'))}trackingUI();if(tracking){reveal()}}
 trackingUI()
 window.syncMap=(next,changes,events=[])=>{
@@ -3771,12 +3888,168 @@ function projectOptions(options){
    return option
  })
 }
+// Both controls keep their existing change handlers and project/session handoff.
+const projectMenu=document.createElement('div')
+projectMenu.id='project-menu'
+projectMenu.setAttribute('popover','auto')
+projectMenu.setAttribute('role','dialog')
+projectMenu.setAttribute('aria-label','Chọn dự án')
+projectMenu.innerHTML='<div class="pm-search"><input type="search" placeholder="Tìm tên hoặc đường dẫn…" aria-label="Tìm dự án"></div><div class="pm-list"></div><div class="pm-note" role="status"></div><div class="pm-foot"></div>'
+document.body.append(projectMenu)
+const projectSearch=projectMenu.querySelector('input')
+const projectList=projectMenu.querySelector('.pm-list')
+const projectNote=projectMenu.querySelector('.pm-note')
+const projectFoot=projectMenu.querySelector('.pm-foot')
+let projectAnchor,showRemoved=false,showTrees=false,savingList=false
+function menuButton(label,cls,action){
+ const b=document.createElement('button')
+ b.type='button'
+ b.className=cls
+ b.textContent=label
+ b.onclick=action
+ return b
+}
+function positionProjects(){
+ const r=projectAnchor.getBoundingClientRect()
+ const above=r.bottom>innerHeight*.55
+ const available=above?r.top:innerHeight-r.bottom
+ Object.assign(projectMenu.style,{left:Math.max(8,Math.min(r.left,innerWidth-projectMenu.offsetWidth-8))+'px',
+   top:above?'auto':r.bottom+6+'px',bottom:above?innerHeight-r.top+6+'px':'auto',
+   maxHeight:Math.min(490,available-14)+'px'})
+}
+function paintProjects(){
+ const select=projectAnchor.previousElementSibling
+ const ws=currentPickerProject
+ if(!ws)return
+ const removed=new Set(ws.hiddenProjects)
+ const query=projectSearch.value.trim().toLowerCase()
+ const entries=Object.entries(ws.options)
+ const hiddenCount=entries.filter(([id])=>removed.has(id)).length
+ const treeCount=entries.filter(([id])=>ws.worktrees?.[id]&&!removed.has(id)&&id!==ws.key).length
+ if(!hiddenCount)showRemoved=false
+ projectList.replaceChildren()
+ projectFoot.replaceChildren()
+ function pick(id){
+   if(select.disabled||selecting||reloading||savingList)return
+   projectMenu.hidePopover()
+   select.value=id
+   if(select.value===id)select.dispatchEvent(new Event('change'))
+ }
+ if(!showRemoved&&!query&&select===picker){
+   const auto=menuButton('Tự động theo dõi','pm-auto',()=>pick('auto'))
+   auto.setAttribute('aria-pressed',String(ws.auto))
+   projectList.append(auto)
+ }
+ let count=0
+ for(const [id,path] of entries.sort(([a],[b])=>Number(b===ws.key)-Number(a===ws.key))){
+   const active=id===ws.key
+   const tree=ws.worktrees?.[id]
+   if(removed.has(id)!==showRemoved||!path.toLowerCase().includes(query))continue
+   if(tree&&!active&&!showTrees&&!query&&!showRemoved)continue
+   const name=path.split(/[\\/]/).filter(Boolean).at(-1)||path
+   const row=document.createElement('div')
+   row.className='pm-row'
+   const title=document.createElement('strong')
+   title.textContent=name
+   const detail=document.createElement('small')
+   detail.textContent=(tree?'Worktree · ':'')+path
+   const choose=menuButton('','pm-open',()=>pick(id))
+   choose.title=path
+   choose.append(title,detail)
+   row.append(choose)
+   if(active&&!showRemoved){
+     row.classList.add('pm-current')
+     choose.setAttribute('aria-current','true')
+     const check=document.createElement('span')
+     check.textContent='✓'
+     check.title='Đang mở · Chuyển dự án trước khi gỡ'
+     row.append(check)
+   }else{
+     const restore=showRemoved
+     const change=async()=>{
+       if(savingList||selecting||reloading)return
+       savingList=true
+       try{
+         const result=await window.pywebview.api.set_project_hidden(ws.key,id,!restore)
+         if(selecting||reloading||currentPickerProject?.key!==ws.key)return
+         if(result?.error){projectNote.textContent=result.error;return}
+         currentPickerProject={...currentPickerProject,hiddenProjects:result.hiddenProjects}
+         projectNote.textContent=(restore?'Đã khôi phục ':'Đã gỡ ')+name+(restore?'':'. Tệp và lịch sử vẫn được giữ.')
+         paintProjects()
+       }catch{projectNote.textContent='Không lưu được danh sách dự án.'}
+       finally{savingList=false}
+     }
+     const action=menuButton(restore?'Khôi phục':'×','pm-action',change)
+     action.title=(restore?'Khôi phục ':'Gỡ khỏi danh sách · ')+name
+     action.setAttribute('aria-label',action.title)
+     if(restore)choose.onclick=change
+     row.append(action)
+   }
+   projectList.append(row)
+   count++
+ }
+ if(!count){
+   const empty=document.createElement('p')
+   empty.textContent='Không tìm thấy dự án.'
+   projectList.append(empty)
+ }
+ if(!showRemoved&&treeCount&&!query)projectList.append(menuButton(showTrees?'Thu gọn worktree':'Hiện worktree ('+treeCount+')','pm-trees',()=>{showTrees=!showTrees;paintProjects()}))
+ if(hiddenCount)projectFoot.append(menuButton(showRemoved?'← Danh sách':'Đã gỡ ('+hiddenCount+')','pm-removed',()=>{
+   showRemoved=!showRemoved;projectSearch.value='';projectNote.textContent='';paintProjects();projectSearch.focus()
+ }))
+ projectFoot.append(menuButton('＋ Mở thư mục…','pm-folder',()=>pick('@folder')))
+ positionProjects()
+}
+projectSearch.oninput=()=>{projectList.scrollTop=0;paintProjects()}
+projectMenu.onkeydown=e=>{
+ if(e.key==='Escape'){projectMenu.hidePopover();projectAnchor.focus();e.preventDefault()}
+ if(e.key==='Enter'&&e.target===projectSearch){e.preventDefault();if(!showRemoved)projectList.querySelector('.pm-open')?.click()}
+ if(['ArrowDown','ArrowUp'].includes(e.key)){
+   const buttons=[projectSearch,...projectList.querySelectorAll('.pm-open,.pm-auto,.pm-trees')]
+   const index=buttons.indexOf(e.target)
+   if(index>=0){e.preventDefault();buttons[(index+(e.key==='ArrowDown'?1:-1)+buttons.length)%buttons.length].focus()}
+ }
+ e.stopPropagation()
+}
+projectMenu.addEventListener('beforetoggle',e=>{
+ if(e.newState==='closed')projectAnchor?.setAttribute('aria-expanded','false')
+})
+window.addEventListener('resize',()=>{if(projectMenu.matches(':popover-open'))positionProjects()})
+function syncProjectButton(select,workspace,value){
+ if(!window.codeBranchDesktop||!projectMenu.showPopover)return
+ let button=document.getElementById(select.id+'-trigger')
+ if(!button){
+   select.hidden=true
+   select.style.setProperty('display','none','important')
+   button=menuButton('','project-trigger',()=>{
+     if(select.disabled||selecting||reloading||savingList)return
+     projectAnchor=button
+     showRemoved=showTrees=false
+     projectSearch.value=projectNote.textContent=''
+     projectMenu.showPopover()
+     button.setAttribute('aria-expanded','true')
+     paintProjects()
+     projectList.scrollTop=0
+     projectSearch.focus()
+   })
+   button.id=select.id+'-trigger'
+   button.setAttribute('aria-controls','project-menu')
+   button.setAttribute('aria-haspopup','dialog')
+   button.setAttribute('aria-expanded','false')
+   select.after(button)
+ }
+ const path=workspace.options[workspace.key]||workspace.root||''
+ button.textContent=value==='auto'?'Tự động theo dõi':path.split(/[\\/]/).filter(Boolean).at(-1)||path
+ button.title=path
+ if(projectAnchor===button&&projectMenu.matches(':popover-open'))paintProjects()
+}
 function fillProjectPicker(select,workspace,value,auto=false){
  const worktrees=workspace.worktrees||{}
  const options=projectOptions(workspace.options)
  const main=options.filter(option=>!worktrees[option.value]||option.value===value)
  const linked=options.filter(option=>worktrees[option.value]&&option.value!==value)
- const expanded=select.dataset.worktrees==='true'
+ const custom=window.codeBranchDesktop&&!!projectMenu.showPopover
+ const expanded=custom||select.dataset.worktrees==='true'
  select.replaceChildren(...(auto?[new Option('Tự động theo dõi','auto')]:[]),...main)
  if(linked.length){
    if(expanded){
@@ -3790,6 +4063,7 @@ function fillProjectPicker(select,workspace,value,auto=false){
  if(window.codeBranchDesktop)select.add(new Option('Mở thư mục…','@folder'))
  select.value=value
  select.title=workspace.root||workspace.options[value]||''
+ syncProjectButton(select,workspace,value)
 }
 function toggleWorktreePicker(select,workspace,value,auto=false){
  if(select.value!=='@worktrees')return false

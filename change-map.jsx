@@ -2,9 +2,9 @@ import React from 'react'
 import {FeatureReview} from './feature-review.jsx'
 import {Sparkles,Monitor,Network,BookOpenText,Check,Clock,FlaskConical,LoaderCircle,PencilLine,X} from 'lucide-react'
 import {MindMap,useDiagramPan} from './page-map.jsx'
-import {affectedByFile,callChanges,changeStory,shortFile,turnProgress} from './flow-work.mjs'
+import {affectedByFile,callChanges,changeStory,matchingDiffRows,shortFile,turnProgress} from './flow-work.mjs'
 import {explainActivity} from './activity.mjs'
-import {firstLine,useExchange,highlightSource} from './engineering.jsx'
+import {firstLine,useExchange,highlightSource,RecordedDiff} from './engineering.jsx'
 
 import {changePages} from './review-tools.mjs'
 
@@ -86,15 +86,84 @@ function TurnStrip({replacements,items,story,progress,screenCount,go}){
  </header>
 }
 
-function TurnMindMap({resetView,story,go,onScreen,screenName,projectId,items}){
- const {edited,seen,tests,review,screens,apis}=story
- const [archives,setArchives]=React.useState([])
- const api=window.pywebview?.api
+function SourcePreview({file,items,index,prefix,projectId,onClose,onOpen}){
+ const dialog=React.useRef(null)
+ const [preview,setPreview]=React.useState(undefined)
+ const [turnDiffs,setTurnDiffs]=React.useState([])
+ const lines=React.useMemo(()=>preview?.text.split(/\r?\n/)||[],[preview])
+ const event=file.event
+ const observed=event?.file===file.path||prefix+event?.file===file.path
+ const {run,task,agent}=event||{}
+ const source=/^Codex(?:$|[ ·›])/.test(agent||'')?'codex':
+   /^Claude Code(?:$|[ ·›])/.test(agent||'')?'claude':
+   /^Antigravity(?:$|[ ·›])/.test(agent||'')?'antigravity':null
  React.useEffect(()=>{
-   let live=true
-   if(projectId&&api?.saved_comparisons)api.saved_comparisons(projectId).then(a=>{if(live)setArchives(a||[])}).catch(()=>{})
-   return ()=>{live=false}
- },[projectId])
+   if(!run||!task||!source||event.outside||event.ambiguous)return
+   let current=true
+   setTurnDiffs([])
+   window.pywebview?.api?.history_evidence(projectId,run,task,source)?.then(data=>{
+     if(!current||data?.run!==run||data?.turn!==task||data.scope?.[0]!==projectId||data.scope?.[3]!==source)return
+     const edits=data.files?.find(entry=>entry.path===file.path)?.edits||[]
+     setTurnDiffs(edits.filter(edit=>edit.diff))
+   }).catch(()=>{})
+   return ()=>{current=false}
+ },[projectId,run,task,source,event.outside,event.ambiguous,file.path])
+ const symbol=observed&&(event.fn||event.name)||shortFile(file.path).replace(/\.[^.]+$/,'')
+ const candidates=(index?.rows||[]).filter(row=>(row[0]===file.path||prefix+row[0]===file.path)&&row[1]===symbol)
+ const indexed=candidates.length===1?candidates[0][2]:null
+ const recorded=observed&&Number.isInteger(event.line)&&event.line>0?event.line:null
+ const location=file.location
+ const line=location?.line||recorded||indexed
+ const diffs=React.useMemo(()=>{
+   const recorded=[event,...items].filter(e=>e?.diff&&!e.outside&&!e.ambiguous&&
+     (e===event||run&&task&&e.run===run&&e.task===task&&e.agent===agent)&&
+     (e.file===file.path||prefix+e.file===file.path))
+   return [...new Map([...recorded,...turnDiffs].map(e=>[e.diff,e])).values()]
+ },[event,items,file.path,prefix,run,task,agent,turnDiffs])
+ const changed=React.useMemo(()=>new Set(diffs.flatMap(e=>[...matchingDiffRows(lines,e.diff)])),[diffs,lines])
+ const firstChanged=changed.size?Math.min(...changed):null
+ React.useEffect(()=>{
+   if(preview&&(firstChanged||line))dialog.current?.querySelector(location?.line?'.source-location':firstChanged?'.diff-source':'.selected-source')?.scrollIntoView({block:'center'})
+ },[preview,firstChanged,line,location])
+ React.useEffect(()=>{
+   const node=dialog.current
+   node.showModal()
+   let current=true
+   const request=window.pywebview?.api?.source_document(projectId,file.path)
+   Promise.resolve(request).then(data=>{if(current)setPreview(data||null)})
+     .catch(()=>{if(current)setPreview(null)})
+   return ()=>{current=false;node.close()}
+ },[file.path,projectId])
+ return <dialog ref={dialog} className="cb-audit source-peek" aria-label={file.path}
+   onCancel={event=>{event.preventDefault();onClose()}}
+   onClick={event=>{if(event.target===event.currentTarget)onClose()}}>
+   <section>
+     <header><strong>{file.path}</strong><button onClick={onClose} autoFocus>Đóng</button></header>
+     <p>Mã hiện tại trong dự án{location?.label&&line<=lines.length?' · '+location.label+' · dòng '+line:
+       changed.size?' · '+changed.size+' dòng thêm hoặc sửa khớp diff':
+       line&&line<=lines.length?' · '+(recorded?'Vị trí ghi nhận':'Khai báo '+symbol)+' · dòng '+line:
+       preview?' · Chưa xác định được dòng liên quan':''}</p>
+     {!!diffs.length&&<details open={!!preview&&!changed.size}><summary>Xem diff đã ghi của lượt</summary>
+       {diffs.map((edit,i)=><RecordedDiff key={i} event={edit}/>)}</details>}
+     {preview?<><pre className="full-source-code" tabIndex={0}>{lines.map((text,i)=>
+       <span key={i} className={[
+         changed.has(i+1)&&'diff-source',
+         i+1===line&&(location?.line?'selected-source source-location':!changed.size?'selected-source':'')
+       ].filter(Boolean).join(' ')}><span aria-hidden="true">{i+1}</span>
+         <code dangerouslySetInnerHTML={{__html:highlightSource(text,file.path)}}/></span>)}</pre>
+       {preview.truncated&&<p>Hiển thị 64 KiB đầu tệp.</p>}</>:
+       <p>{preview===undefined?'Đang đọc tệp…':'Không mở được bản xem trước.'}</p>}
+     <button onClick={onOpen}>Mở tab Mã nguồn ↗</button>
+   </section>
+ </dialog>
+}
+
+const turnFolds=new Map()
+
+function TurnMindMap({resetView,story,go,screenName,items,index,prefix,projectId}){
+ const [picked,pick]=React.useState(null)
+ const foldKey=JSON.stringify([projectId,items[0]?.run,items[0]?.task])
+ const {edited,seen,tests,review,screens,apis}=story
  const failures=items.filter(e=>!e.ambiguous&&!e.outside&&(e.failed||e.exit>0))
  const active=edited.filter(f=>f.live)
  const saved=edited.filter(f=>f.status==='Đã lưu')
@@ -102,13 +171,15 @@ function TurnMindMap({resetView,story,go,onScreen,screenName,projectId,items}){
  const add=(side,id,label,sub,Icon,color,rows,open)=>{
    const leaves=rows.map((row,i)=>{
      const key=id+':'+(row.path||row.id||i)
-     actions.set(key,()=>open(row))
+     actions.set(key,()=>open(row,key))
      return {...row,id:key}
    })
    side.push({id,label,sub,Icon,color,leaves})
  }
  const fileNode=f=>({...f,label:shortFile(f.path),hint:f.path,detail:f.kind})
- const openFile=f=>go(3,f.event.patchFiles?.includes(f.path)&&f.event.file!==f.path?{...f.event,file:f.path}:f.event)
+ const openFile=(f,id)=>pick({file:f,id})
+ const openSource=f=>go(3,f.location?{file:f.path,line:f.location.line,staticOnly:true}:
+   f.event.patchFiles?.includes(f.path)&&f.event.file!==f.path?{...f.event,file:f.path}:f.event)
  if(edited.length)add(left,'edited','Thay đổi',edited.length+' tệp',PencilLine,'#7844ce',
    edited.slice().sort((a,b)=>Number(b.live)-Number(a.live)).map(f=>({...fileNode(f),
      edited:f.status==='Đã lưu',detail:f.live?f.kind+' · đang sửa':f.status==='Đã lưu'?f.kind:
@@ -119,23 +190,39 @@ function TurnMindMap({resetView,story,go,onScreen,screenName,projectId,items}){
    review.map(f=>({...fileNode(f),detail:'Dùng '+f.uses.map(shortFile).join(', ')})),openFile)
  const pages=[...new Map(screens.map(f=>[f.javafx?f.file:f.route,f])).values()]
  const screenNode=f=>({label:screenName(f)||f.route||f.endpoint||'API',detail:f.file&&shortFile(f.file),hint:f.file,flow:f})
- if(pages.length)add(right,'screens','Màn hình có thể đổi',pages.length+' màn hình',Monitor,'#14776f',pages.map(screenNode),n=>onScreen(n.flow))
- if(apis.length)add(right,'apis','API liên quan',apis.length+' tuyến',Network,'#2764ba',apis.map(screenNode),n=>onScreen(n.flow))
+ if(pages.length)add(right,'screens','Màn hình có thể đổi',pages.length+' màn hình',Monitor,'#14776f',
+   pages.map(screenNode),(node,id)=>{
+     const flow=node.flow
+     if(!flow.file)return
+     const evidence=[...edited,...seen].find(file=>file.path===flow.file)
+     openFile(evidence||{path:flow.file,event:{file:flow.file,fn:flow.fn,staticOnly:true}},id)
+   })
+ if(apis.length)add(right,'apis','API liên quan',apis.length+' tuyến',Network,'#2764ba',
+   apis.map(flow=>{
+     const call=flow.api||flow.request
+     const path=call?.file||flow.file
+     const location=call?.file===path&&Number.isInteger(call.line)&&call.line>0?
+       {line:call.line,label:flow.api?'Lời gọi HTTP':'Nơi gọi API'}:null
+     return {...screenNode(flow),path,location,detail:shortFile(path)+(location?' · dòng '+location.line:''),hint:path}
+   }),(node,id)=>{
+     if(!node.path)return
+     const evidence=[...edited,...seen].find(file=>file.path===node.path)
+     openFile({path:node.path,location:node.location,
+       event:evidence?.event||{file:node.path,fn:node.flow.fn,staticOnly:true}},id)
+   })
  add(right,'tests','Kiểm thử',tests.length?tests.length+' lệnh':'Chưa thấy kiểm thử',FlaskConical,'#aa6308',
    tests.map(t=>({label:t.name,detail:t.result==='failed'?'Báo lỗi':t.name.includes('lệnh ghép')?'Chưa rõ từng kết quả':t.event.testSummary||t.event.state,event:t.event})),n=>go(1,n.event))
  if(failures.length)add(right,'errors','Báo lỗi',failures.length+' thao tác',X,'#b52a46',
    failures.map(e=>({label:explainActivity(e).heading,detail:explainActivity(e).time,event:e})),n=>go(1,n.event))
- if(archives.length)add(left,'archives','Sơ đồ đã lưu','Của dự án',BookOpenText,'#526395',
-   archives.map(a=>({id:a.id,label:a.title,detail:a.turn,entry:a.id})),a=>{
-     const button=[...document.querySelectorAll('#saved-comparisons button')].find(b=>b.dataset.entry===a.entry)
-     button?.click()
-   })
  const title=active.length?'Đang sửa '+active.length+' tệp':edited.length?'Thay đổi trong lượt':tests.length?'Kiểm thử trong lượt':'Hoạt động AI'
  const detail=pages.length?'Có thể đổi '+pages.length+' màn hình':saved.length?saved.length+' tệp đã lưu':edited.length?'Chưa xác nhận lưu':'Chưa thấy tệp đã lưu'
- return <MindMap title={title} rootDetail={detail} RootIcon={Sparkles} wide foldOnTopic
+ return <><MindMap pick={picked?.id} title={title} rootDetail={detail} RootIcon={Sparkles} wide foldOnTopic
    topics={[...left,...right]} splitAt={left.length} resetView={resetView}
-   startFolded={['archives','review',...(edited.length?['seen']:[])]}
+   startFolded={turnFolds.get(foldKey)??['review',...(edited.length?['seen']:[])]}
+   onFold={fold=>{turnFolds.set(foldKey,fold);if(turnFolds.size>50)turnFolds.delete(turnFolds.keys().next().value)}}
    show={id=>id==='start'?resetView():actions.get(id)?.()}/>
+   {picked&&<SourcePreview key={picked.id} file={picked.file} items={items} index={index} prefix={prefix} projectId={projectId}
+     onClose={()=>pick(null)} onOpen={()=>{openSource(picked.file);pick(null)}}/>}</>
 }
 
 export function ChangeMap(props){
@@ -192,7 +279,7 @@ function TechnicalMap({initial,back,projectId,flows,items,index,prefix,writes,sc
    </>}
  </div>}
 <div className="bm-canvas change-map" ref={canvas} tabIndex={0} aria-label="Sơ đồ AI đang sửa gì" onPointerDown={startPan}>
-   <div className="bm-scaled">{whole?<TurnTree key={JSON.stringify(prompt.scope)} scope={prompt.scope}/>:page?<MindMap key={pos} topics={topics} splitAt={1} wide foldOnTopic title={changeLabels[page.part.rows[page.at].kind]+" · "+(page.step.key?page.step.label:"Dòng mã").slice(0,36)} rootDetail={shortFile(file.path)} caption="Đoạn diff · Ghép theo vị trí · Chưa xác nhận chạy" show={()=>go(3,file.event)} resetView={resetView}/>:<TurnMindMap {...{resetView,story,go,onScreen,screenName,projectId,items}}/>}</div>
+   <div className="bm-scaled">{whole?<TurnTree key={JSON.stringify(prompt.scope)} scope={prompt.scope}/>:page?<MindMap key={pos} topics={topics} splitAt={1} wide foldOnTopic title={changeLabels[page.part.rows[page.at].kind]+" · "+(page.step.key?page.step.label:"Dòng mã").slice(0,36)} rootDetail={shortFile(file.path)} caption="Đoạn diff · Ghép theo vị trí · Chưa xác nhận chạy" show={()=>go(3,file.event)} resetView={resetView}/>:<TurnMindMap {...{resetView,story,go,screenName,items,index,prefix,projectId}}/>}</div>
  </div>{page&&<CheckPanel {...{page,file,story,screenName,onScreen,go}}/>}{panned&&<button className="mm-details project-map-reset" onClick={resetView}>Căn lại sơ đồ</button>}</>
 }
 

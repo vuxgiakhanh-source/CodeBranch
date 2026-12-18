@@ -231,6 +231,37 @@ export function turnImpact(items,index,prefix=''){
 }
 
 const isPreviewRoute=flow=>flow.file.includes('/(preview)/')||!!flow.route?.split('/').includes('preview')
+// Diff coordinates can be relative to a function or stale. Match the after-context in the current file.
+export function matchingDiffRows(lines,diff){
+ const matched=new Set()
+ const text=diff.split(/\r?\n/)
+ for(let i=0;i<text.length;i++){
+   const header=text[i].match(/^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/)
+   if(!header)continue
+   let before=Number(header[1]??1),after=Number(header[2]??1)
+   const context=[],added=[]
+   for(let j=i+1;j<text.length&&(before||after);j++){
+     const op=text[j][0]
+     if(op==='\\')continue
+     if(op==='-'&&before){before--;continue}
+     if(op!==' '&&op!=='+'||!after||op===' '&&!before)break
+     if(op==='+')added.push(context.length)
+     else before--
+     after--
+     context.push(text[j].slice(1))
+   }
+   if(before||after||!added.length)continue
+   let start=-1
+   for(let offset=0;offset<=lines.length-context.length;offset++){
+     if(!context.every((line,k)=>line===lines[offset+k]))continue
+     if(start!==-1){start=-1;break}
+     start=offset
+   }
+   if(start!==-1)for(const row of added)matched.add(start+row+1)
+ }
+ return matched
+}
+
 const diffLines=diff=>{
  let added=0,removed=0
  for(const line of diff.split('\n')){

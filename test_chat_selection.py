@@ -112,11 +112,11 @@ class ChatSelectionTests(unittest.TestCase):
         self.assertEqual(run.call_count,2)
 
 class WaitingSendTests(unittest.TestCase):
-    def test_waits_for_active_turn_and_sends_image_once(self):
+    def test_waits_for_active_turn_and_sends_file_reference_once(self):
         import tempfile
         from pathlib import Path
         with tempfile.TemporaryDirectory() as tmp:
-            image = Path(tmp) / 'attachment.png'
+            image = Path(tmp) / 'attachment.txt'
             image.touch()
             with patch.object(chat.shutil, 'which', return_value='codex'), \
                  patch.object(chat, 'active_turn', side_effect=[True, True, False]), \
@@ -127,7 +127,8 @@ class WaitingSendTests(unittest.TestCase):
                  patch.object(chat.time, 'sleep'):
                 self.assertTrue(chat.send_selection('.', 'thread', 'Next', '', [str(image)],
                                                     still_selected=lambda: True)['completed'])
-            run.assert_called_once_with('codex', '.', 'thread', 'Next', '', [str(image)])
+            run.assert_called_once()
+            self.assertIn(str(image), run.call_args.args[3])
 
     def test_project_change_stops_wait_before_sending(self):
         with patch.object(chat.shutil, 'which', return_value='codex'), \
@@ -137,6 +138,70 @@ class WaitingSendTests(unittest.TestCase):
             result = chat.send_selection('.', 'thread', 'Next', '', [], still_selected=lambda: False)
         self.assertIn('Tin chưa gửi', result['error'])
         run.assert_not_called()
+
+
+    @patch.object(chat, 'executable', return_value='codex')
+    @patch.object(chat, 'active_turn', return_value=False)
+    @patch.object(chat, '_history', return_value=[dict(status='completed', items=[])])
+    @patch.object(chat, 'pending_messages', return_value=[])
+    @patch.object(chat, 'run_turn', return_value={'writerBusy': True, 'sent': False})
+    @patch.object(chat.subprocess, 'run')
+    def test_busy_writer_queues_once_without_reporting_a_completed_turn(self, cli, turn, pending, *_):
+        cli.return_value.returncode = 0
+        result = chat.send_selection('.', 'thread', '-hello', '', [])
+        self.assertEqual(result, dict(threadId='thread', sent=True, completed=False, queued=True))
+        self.assertEqual(cli.call_args.args[0],
+                         ['codex', 'queue', '--thread', 'thread', '--message=-hello', '--resume'])
+        cli.assert_called_once()
+        turn.return_value = {'sent': True, 'completed': False}
+        self.assertFalse(chat.send_selection('.', 'thread', 'other', '', []).get('queued', False))
+        cli.assert_called_once()
+        turn.return_value = {'writerBusy': True, 'sent': False}
+        pending.side_effect = [[], [{'id': 'already-queued'}]]
+        self.assertIn('error', chat.send_selection('.', 'thread', 'other', '', []))
+        cli.assert_called_once()
+
+
+    @patch.object(chat, 'executable', return_value='codex')
+    @patch.object(chat, 'active_turn', return_value=False)
+    @patch.object(chat, '_history', return_value=[dict(status='completed', items=[])])
+    @patch.object(chat, 'pending_messages', return_value=[])
+    @patch.object(chat, 'run_turn', return_value={'writerBusy': True, 'sent': False})
+    @patch.object(chat, '_request')
+    def test_busy_writer_queues_image_as_typed_input(self, request, turn, pending, history, active, executable):
+        from pathlib import Path
+        import tempfile
+
+        def acknowledge(codex, root, method, params, *, experimental):
+            self.assertEqual(method, 'thread/queue/add')
+            self.assertTrue(experimental)
+            self.assertEqual(params['threadId'], 'thread')
+            self.assertEqual(params['input'], [
+                {'type': 'text', 'text': 'Look'},
+                {'type': 'localImage', 'path': str(image)},
+            ])
+            return {'queuedSubmission': {'id': 'queued', 'clientUserMessageId': params['clientUserMessageId']}}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            image = Path(tmp) / 'follow-up.png'
+            image.touch()
+            request.side_effect = acknowledge
+            self.assertTrue(chat.send_selection('.', 'thread', 'Look', '', [str(image)])['queued'])
+            request.assert_called_once()
+            active.return_value = True
+            turn.reset_mock()
+            self.assertTrue(chat.send_selection('.', 'thread', 'Look', '', [str(image)])['queued'])
+            turn.assert_not_called()
+            request.side_effect = None
+            request.return_value = {'queuedSubmission': {'id': 'other', 'clientUserMessageId': 'different'}}
+            self.assertFalse(chat.send_selection('.', 'thread', 'Look', '', [str(image)]).get('sent', False))
+            def acknowledge_image_only(codex, root, method, params, *, experimental):
+                self.assertEqual(params['input'], [{'type': 'localImage', 'path': str(image)}])
+                return {'queuedSubmission': {'id': 'second', 'clientUserMessageId': params['clientUserMessageId']}}
+            pending.return_value = [{'id': 'first'}]
+            request.side_effect = acknowledge_image_only
+            self.assertTrue(chat.send_selection('.', 'thread', '', '', [str(image)],
+                                                still_selected=lambda: True)['queued'])
 
 
 class WatchTests(unittest.TestCase):

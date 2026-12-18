@@ -34,7 +34,7 @@ Cài và đăng nhập CLI của nguồn bạn muốn dùng trên cùng tài kho
 | Claude Code | `claude` | Có thể chọn model và duyệt từng yêu cầu sửa tệp. |
 | Antigravity | `agy` | Tạo phiên CLI để gửi tin. Nhật ký IDE chỉ dùng để xem. |
 
-Nếu nút Gửi chưa sẵn sàng, kiểm tra CLI tương ứng trong PowerShell, đăng nhập rồi mở lại CodeBranch. Kiểm tra cả dự án và phiên ở đầu Chat trước khi gửi.
+CodeBranch tự dò các CLI hỗ trợ của tài khoản Windows đang chạy ứng dụng. Sau khi tải mã về máy mới, kiểm tra CLI bạn dùng trong PowerShell bằng `codex --version`, `claude --version` hoặc `agy --version`. Sau đó mở CodeBranch bình thường, chọn dự án và nguồn AI rồi chọn phiên cùng dự án hoặc bấm **+ Mới**. Lệnh kiểm tra phiên bản xác nhận CLI khởi chạy được. Gửi tin còn cần tài khoản đã đăng nhập.
 
 ## Thử với dự án mẫu
 

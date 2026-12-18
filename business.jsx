@@ -425,15 +425,21 @@ export function UnifiedMap({projectId,projectName='Dự án',index,onProjectMap,
    <span>Giao việc trong Chat để theo dõi tệp AI sửa và kết quả kiểm thử.</span>
   </div>
  </div>
+ const showChanges=()=>{
+   onBusinessStep(null)
+   if(!prompt)saved.set(projectId,'@changes')
+   select('@changes')
+   onFollowLive?.()
+ }
  const captured=businessStep?.analysisFlow
  // Keep showing a diagram that left the code, but never an old copy of one that is still there.
  const flows=captured&&!latest.some(f=>flowKey(f)===businessStep.flow)?[...latest,captured]:latest
- if(!flows.length&&!recordedDiagram&&choice!=='@map'&&worked)return <div className="bm-shell unified-map">
-   <div className="bm-head"><button type="button" className="map-home" aria-pressed="true"><Sparkles size={15}/>AI sửa gì</button>
+ if(!flows.length&&!recordedDiagram&&choice!=='@map'&&(worked||choice==='@changes'))return <div className="bm-shell unified-map">
+   <div className="bm-head"><button type="button" className="map-home" aria-pressed="true" onClick={showChanges}><Sparkles size={15}/>AI sửa gì</button>
      {data?<button type="button" className="map-home" onClick={()=>{saved.set(projectId,'@map');select('@map')}}>Danh sách hàm</button>:<span>Đang tìm màn hình liên quan…</span>}</div>
    <ChangeMap key={JSON.stringify([anchor?.run,anchor?.task])} projectId={projectId} flows={flows} items={scoped} index={index} prefix={prefix} writes={turnWrites} go={go} screenName={title} onScreen={()=>{}}/>
  </div>
- if(!flows.length&&!recordedDiagram)return <div className="bm-fallback">{choice==='@map'&&<button type="button" className="map-home" onClick={()=>{saved.set(projectId,'');select('')}}><Sparkles size={15}/>AI sửa gì</button>}{writePanel}
+ if(!flows.length&&!recordedDiagram)return <div className="bm-fallback">{choice==='@map'&&<button type="button" className="map-home" onClick={showChanges}><Sparkles size={15}/>AI sửa gì</button>}{writePanel}
    {data.error&&<p role="status">Đang thử đọc lại sơ đồ nghiệp vụ.</p>}
    <ProjectSource index={index} prefix={prefix} go={go} onProjectMap={onProjectMap}/>
    {!!items.length&&<details><summary>Hoạt động AI của lượt</summary>{children}</details>}
@@ -459,6 +465,7 @@ export function UnifiedMap({projectId,projectName='Dự án',index,onProjectMap,
  }
  const choose=value=>{
    if(recordedDiagram){onRuntimeFlow(value==='@recorded'?null:value);return}
+   if(value==='@changes'){showChanges();return}
    const v=value==='@live'?'':value
    if(v&&(!f||flowKey(f)!==v))onBusinessZoomReset?.()
    onBusinessStep(null)
@@ -499,7 +506,7 @@ export function UnifiedMap({projectId,projectName='Dự án',index,onProjectMap,
  const listed=searching||candidates.length>1&&choice!=='@map'
  return <div className="bm-shell unified-map">
  <div className="bm-head">{recordedDiagram?<GitBranch size={18}/>:<>
- <button type="button" className="map-home" aria-pressed={story} onClick={()=>choose('@changes')}><Sparkles size={15}/>AI sửa gì</button>
+ <button type="button" className="map-home" aria-pressed={story} onClick={showChanges}><Sparkles size={15}/>AI sửa gì</button>
  <button type="button" className="map-home" aria-pressed={!story&&!f} onClick={()=>choose('@map')}><Network size={15}/>Sơ đồ chức năng{!!flows.length&&<b className="map-count">{flows.length}</b>}</button></>}<select aria-label="Theo dõi chức năng" title="Chọn luồng để xem" value={showingRecorded?'@recorded':story?'@changes':pinned>=0||choice==='@map'?choice:recordedDiagram?'@unavailable':''} onChange={e=>choose(e.target.value)}>
  {recordedDiagram?<option value="@recorded">Lượt đã ghi{recordedRunId?' · #'+recordedRunId.slice(-6):''}</option>:
    <option value="">{archived?'Theo lượt đã lưu':followingLive?'Tự theo dõi':'Theo bước đang xem'}{f?' — '+flowOptionLabel(f):''}</option>}

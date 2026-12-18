@@ -1,5 +1,6 @@
 """Run interactive Codex turns over the app-server protocol."""
 
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -10,8 +11,59 @@ import time
 from uuid import uuid4
 
 
+_shared_url = os.environ.pop('CODEBRANCH_SHARED_URL', None)
+
+
+@contextmanager
+def _connection(command, base):
+    if _shared_url:
+        import re
+        from websockets.sync.client import connect
+        from websockets.exceptions import WebSocketException
+        if not re.fullmatch(r'ws://127[.]0[.]0[.]1:[0-9]+/[A-Za-z0-9_-]{43}', _shared_url):
+            raise ValueError('Invalid local Codex endpoint')
+        try:
+            with connect(_shared_url, proxy=None, compression=None, max_size=None) as ws:
+                def frames():
+                    try:
+                        yield from ws
+                    except WebSocketException:
+                        return
+                yield frames(), ws.send, lambda: ws.close_code is None
+        except WebSocketException as error:
+            raise RuntimeError('Shared Codex disconnected') from error
+        return
+    with subprocess.Popen([*command, 'app-server'], cwd=base, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              text=True, encoding='utf-8', errors='replace', creationflags=subprocess.CREATE_NO_WINDOW,
+                              env={**os.environ, 'CODEX_INTERNAL_ORIGINATOR_OVERRIDE': 'CodeBranch'}) as process:
+        def write(line):
+            process.stdin.write(line + '\n')
+            process.stdin.flush()
+        try:
+            yield process.stdout, write, lambda: process.poll() is None
+        finally:
+            if process.poll() is None:
+                process.terminate()
+
+
 _lock = threading.Lock()
 _active = {}
+
+
+def response_preview(root, thread):
+    with _lock:
+        state = _active.get((Path(root).resolve(), thread), {})
+        return {**(state.get('preview') or {}), 'canStop': bool(state.get('turn') and not state.get('stop'))}
+
+
+def interrupt_turn(root, thread):
+    with _lock:
+        state = _active.get((Path(root).resolve(), thread))
+        if not state or not state.get('turn') or state.get('stop'):
+            return False
+        state['stop'] = 'requested'
+        return True
 
 
 def file_approval(root, thread, decision=None, token=None):
@@ -36,7 +88,7 @@ def turn_error(error, fallback):
     return fallback
 
 
-def run_turn(codex, root, thread, message, model, images=()):
+def run_turn(codex, root, thread, message, model, images=(), *, effort=''):
     base = Path(root).resolve()
     key = (base, thread)
     state = {}
@@ -51,29 +103,27 @@ def run_turn(codex, root, thread, message, model, images=()):
     if os.name == 'nt' and os.environ.get('CODEBRANCH_CODEX_MXC') == '1':
         command += ['-c', 'windows.sandbox=mxc']
     try:
-        with subprocess.Popen([*command, 'app-server'], cwd=base, stdin=subprocess.PIPE,
-                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                              text=True, encoding='utf-8', errors='replace', creationflags=subprocess.CREATE_NO_WINDOW,
-                              env={**os.environ, 'CODEX_INTERNAL_ORIGINATOR_OVERRIDE': 'CodeBranch'}) as process:
+        with _connection(command, base) as (lines, write, alive):
             incoming = queue.Queue()
 
             def read():
                 try:
-                    for line in process.stdout:
+                    for line in lines:
                         try:
                             event = json.loads(line)
                         except ValueError:
                             continue
                         if isinstance(event, dict):
                             incoming.put(event)
+                except (OSError, RuntimeError):
+                    pass
                 finally:
                     incoming.put(None)
 
             threading.Thread(target=read, daemon=True).start()
 
             def send(payload):
-                process.stdin.write(json.dumps(payload) + '\n')
-                process.stdin.flush()
+                write(json.dumps(payload))
 
             def rpc(request_id, method, params):
                 send(dict(id=request_id, method=method, params=params))
@@ -87,6 +137,9 @@ def run_turn(codex, root, thread, message, model, images=()):
             class SetupRejected(Exception):
                 pass
 
+            class WriterBusy(SetupRejected):
+                pass
+
             def result(request_id, phase):
                 expires = time.monotonic() + 30
                 while time.monotonic() < expires:
@@ -96,6 +149,8 @@ def run_turn(codex, root, thread, message, model, images=()):
                             error = event['error']
                             message = ' '.join(str(error.get('message') or '').split())[:280] if isinstance(error, dict) else ''
                             fallback = f'{phase}: {message}' if message else phase + '.'
+                            if request_id == 1 and thread and 'already has an active writer' in message.casefold():
+                                raise WriterBusy('Codex đang giữ phiên ở kết nối khác. Tin chưa gửi.')
                             raise SetupRejected(turn_error(error, fallback))
                         return event['result']
                 raise queue.Empty()
@@ -108,28 +163,62 @@ def run_turn(codex, root, thread, message, model, images=()):
                 if thread:
                     params['threadId'] = thread
                 rpc(1, 'thread/resume' if thread else 'thread/start', params)
-                thread_id = result(1, 'Codex không mở được cuộc trò chuyện')['thread']['id']
+                opened = result(1, 'Codex không mở được cuộc trò chuyện')['thread']
+                if _shared_url:
+                    if not opened.get('cwd') or Path(opened['cwd']).resolve() != base:
+                        raise SetupRejected('Phiên Codex khác thư mục dự án. Tin chưa gửi.')
+                    if (opened.get('status') or {}).get('type') == 'active':
+                        raise SetupRejected('Phiên vừa bắt đầu lượt khác. Tin chưa gửi, đã giữ bản nháp.')
+                thread_id = opened['id']
                 if thread and thread != thread_id:
                     raise RuntimeError('Wrong thread')
-                inputs = [{'type': 'text', 'text': message}]
+                inputs = [{'type': 'text', 'text': message}] if message else []
                 inputs.extend({'type': 'localImage', 'path': str(path)} for path in images)
-                rpc(2, 'turn/start', {'threadId': thread_id, 'input': inputs})
+                turn = {'threadId': thread_id, 'input': inputs}
+                if model:
+                    turn['model'] = model
+                if effort:
+                    turn['effort'] = effort
+                rpc(2, 'turn/start', turn)
                 sent = True
                 patches = {}
                 expires = time.monotonic() + 1800
                 while time.monotonic() < expires:
-                    event = receive(max(.01, expires-time.monotonic()))
+                    with _lock:
+                        stop = state.get('stop') == 'requested'
+                        if stop:
+                            state['stop'] = 'sent'
+                    if stop:
+                        rpc(3, 'turn/interrupt', {'threadId': thread_id, 'turnId': turn_id})
+                    try:
+                        event = receive(min(.2, max(.01, expires-time.monotonic())))
+                    except queue.Empty:
+                        continue
+                    if event.get('id') == 3 and 'method' not in event:
+                        if 'error' in event:
+                            with _lock:
+                                state.pop('stop', None)
+                        continue
                     if event.get('id') == 2 and 'method' not in event:
                         if 'error' in event:
                             return {'threadId': thread_id, 'completed': False, 'sent': False,
                                     'error': turn_error(event['error'], 'Codex từ chối bắt đầu lượt.')}
                         turn_id = event['result']['turn']['id']
+                        with _lock:
+                            state['turn'] = turn_id
                         continue
                     method = event.get('method')
                     params = event.get('params', {})
-                    if method == 'turn/started' and params.get('threadId') == thread_id and not turn_id:
+                    if not _shared_url and method == 'turn/started' and params.get('threadId') == thread_id and not turn_id:
                         turn_id = params['turn']['id']
-                    same_turn = params.get('threadId') == thread_id and params.get('turnId') == turn_id
+                    same_turn = bool(turn_id) and params.get('threadId') == thread_id and params.get('turnId') == turn_id
+                    if method == 'item/agentMessage/delta' and same_turn:
+                        item_id, delta = params.get('itemId'), params.get('delta')
+                        if isinstance(item_id, str) and isinstance(delta, str):
+                            with _lock:
+                                previous = state.get('preview', {})
+                                text = previous.get('text', '') if previous.get('item') == item_id else ''
+                                state['preview'] = {'turn': turn_id, 'item': item_id, 'text': (text + delta)[-100000:]}
                     if method == 'item/started' and same_turn:
                         item = params.get('item', {})
                         if item.get('type') == 'fileChange':
@@ -143,6 +232,8 @@ def run_turn(codex, root, thread, message, model, images=()):
                                 response['error'] = turn_error(finished.get('error'),
                                     'Codex đã nhận tin nhưng lượt kết thúc sớm. Xem trạng thái trong cuộc trò chuyện.')
                             return response
+                    if _shared_url and (not same_turn or method != 'item/fileChange/requestApproval'):
+                        continue
                     if method and 'id' in event:
                         request_id = event['id']
                         if method != 'item/fileChange/requestApproval' or not same_turn:
@@ -164,7 +255,7 @@ def run_turn(codex, root, thread, message, model, images=()):
                             state['decision'] = None
                         until = time.monotonic() + 300
                         decision = None
-                        while not decision and time.monotonic() < until and process.poll() is None:
+                        while not decision and time.monotonic() < until and alive():
                             with _lock:
                                 decision = state['decision']
                             if not decision:
@@ -172,11 +263,11 @@ def run_turn(codex, root, thread, message, model, images=()):
                         with _lock:
                             state.pop('approval', None)
                         send({'id': request_id, 'result': {'decision': decision or 'decline'}})
+            except WriterBusy as error:
+                return {'threadId': thread_id, 'completed': False, 'sent': False,
+                        'writerBusy': True, 'error': str(error)}
             except SetupRejected as error:
                 return {'threadId': thread_id, 'completed': False, 'sent': False, 'error': str(error)}
-            finally:
-                if process.poll() is None:
-                    process.terminate()
     except (OSError, ValueError, RuntimeError, queue.Empty, KeyError):
         pass
     finally:

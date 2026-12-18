@@ -33,6 +33,7 @@ LOGS = Path.home() / '.codex/sessions'
 PORT = 8765
 DEFAULT_ROOT = ROOT
 requested = None
+hidden_projects = frozenset()
 projects = {}
 
 
@@ -478,7 +479,33 @@ class Feed:
         self.tokens = None
         self.started = None
 
-    def read(self,p):
+    def record_file_changes(self,payload,stamp,root):
+        task,item=payload.get('turn_id'),payload.get('item')
+        if not isinstance(task,str) or not task or not isinstance(item,dict) or not stamp:
+            return
+        if item.get('type')!='FileChange' or item.get('status')!='completed' or not isinstance(item.get('id'),str):
+            return
+        changes=item.get('changes')
+        if not isinstance(changes,dict):
+            return
+        for raw,change in changes.items():
+            if not isinstance(change,dict):
+                continue
+            try:
+                file=(root / raw).resolve().relative_to(root).as_posix()
+            except (ValueError,OSError,RuntimeError):
+                continue
+            if file=='.':
+                continue
+            event=dict(id=item['id']+':'+file,time=stamp,task=task,file=file,
+                       label='Đã lưu tệp',state='Đã lưu',saved=True)
+            diff=change.get('unified_diff')
+            if isinstance(diff,str) and diff:
+                event.update(diff=diff[:12000],truncated=len(diff)>12000)
+            self.events.appendleft(event)
+            self.archive.append(event)
+
+    def read(self,p,root=None,thread=None):
         if self.path != p:
             self.__init__()
             self.path = p
@@ -535,6 +562,9 @@ class Feed:
                         for event in self.pending.values():
                             if event.get('task')==self.task:
                                 event['state']='Chưa rõ kết quả'
+                if (root is not None and thread and obj.get('type')=='event_msg' and
+                        a.get('type')=='item_completed' and a.get('thread_id')==thread):
+                    self.record_file_changes(a,obj.get('timestamp'),root)
                 if obj.get('type') != 'response_item' or not isinstance(a,dict):
                     continue
                 typ, key = a.get('type'), a.get('call_id')
@@ -648,7 +678,8 @@ def watch():
             detected = discover(files)
             projects = detected
             selection=requested
-            target = selection if selection in detected else next(iter(detected))
+            target = selection if selection in detected else next(
+                (key for key in detected if key not in hidden_projects), next(iter(detected)))
             root,p = detected[target]
             if target != selected:
                 ROOT = root
@@ -751,17 +782,21 @@ def watch():
             events, patches, backlog = [], [], []
             intents=write_risks.external(ROOT)
             for log,feed in feeds.items():
-                feed.read(log)
+                channel=session_info(log)[1]
+                feed.read(log,ROOT,channel)
                 intents.extend(write_risks.intent(e,paths,family[log]+' · '+session_info(log)[1][-8:],
                                'codex:'+session_info(log)[1]) for e,paths in feed.writes)
-                meta=dict(agent=family[log],role=feed.role,sessionKey=sessions[log],channel=session_info(log)[1])
+                meta=dict(agent=family[log],role=feed.role,sessionKey=sessions[log],channel=channel)
                 backlog.extend(dict(e,**meta) for e in feed.archive)
                 feed.archive.clear()
                 for event in feed.events:
                     item = dict(event, **meta, sessionTokens=feed.tokens)
-                    if event.get('task') and event.get('patchFiles'):
+                    paths = event.get('patchFiles') or (
+                        [event['file']] if event.get('file') and
+                        event.get('label') in ('Yêu cầu sửa tệp', 'Yêu cầu ghi tệp') else [])
+                    if event.get('task') and paths:
                         confirmed = confirmed_files(ROOT, meta['channel'], event['task'])
-                        item['confirmedFiles'] = [path for path in event['patchFiles'] if path in confirmed]
+                        item['confirmedFiles'] = [path for path in paths if path in confirmed]
                     events.append(item)
                 patches.extend((*entry,family[log],meta["channel"]) for entry in feed.patches)
             events.sort(key=lambda e:e.get('time') or '',reverse=True)

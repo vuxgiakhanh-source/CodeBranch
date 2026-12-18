@@ -168,9 +168,10 @@ function boxKeys(topics){
  return keys
 }
 
-export function MindMap({projectId,layoutKey,topics,title,file,RootIcon=CodeXml,hits=[],show,pick,resetView,caption='Phân tích mã',splitAt,rootDetail,startFolded,foldOnTopic=false,dense=false,wide=false,java=false,review=false,known=null,onSeen}){
+export function MindMap({projectId,layoutKey,topics,title,file,RootIcon=CodeXml,hits=[],show,pick,resetView,caption='Phân tích mã',splitAt,rootDetail,startFolded,onFold,foldOnTopic=false,dense=false,wide=false,java=false,review=false,known=null,onSeen}){
  const pitch=review?60:dense?37:wide?54:46,leafHalf=review?97:java?162:wide?118:83
- const [fold,toggle]=useState(()=>new Set(startFolded?.filter(id=>topics.some(t=>t.id===id))))
+ const [fold,setFold]=useState(()=>new Set(startFolded?.filter(id=>topics.some(t=>t.id===id))))
+ const toggle=next=>{setFold(next);onFold?.([...next])}
  const [extra,setExtra]=useState({})
  const {positions,latest,move,save}=useLayout(projectId,layoutKey)
  const art=useRef(null)

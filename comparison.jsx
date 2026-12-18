@@ -29,28 +29,17 @@ export function Comparison({data={},history,record,tabs,loading,active=true}){
  const checks=data.runs?.length?data.runs.filter(r=>r.test||r.state==='failed'||/^(TypeScript|ESLint)/.test(r.label)).slice(-3).reverse().map(r=>({
     label:r.label,...testVerdict(r)
  })):history?historySummary(history.items).tests.slice(0,3).map(t=>({...t,label:window.explainActivity(t.event).time+' · '+t.event.test})):[]
- if(record?.scope)return <>
-   <section className="turn-tree compare-head">
-    <section className="action-compare">
-     <header><strong>Thay đổi trong lượt</strong>{tabs}
-       {history?.frozenFiles&&!data.scope&&!loading&&!active&&<small>Chưa khớp lượt AI để thử website</small>}
-     </header>
-    </section>
-   </section>
-   {active&&<main><TurnTree scope={record.scope} saved={record.result}/></main>}
- </>
- const title=rows[0]?.left?.title||rows[0]?.right?.title
- const heading=title?.startsWith('Banner')?'Banner':paths.length?'Thay đổi trong lượt':'Hoạt động trong lượt'
- return <><section className="turn-tree compare-head">
-  {!!paths.length&&<div className="change-nav"><select disabled={!active} aria-label="Lọc thay đổi theo tệp" value={file} onChange={e=>{pick(e.target.value);more(8);expand(null)}}>
+ if(!active)return tabs||null
+ if(record?.scope)return <>{tabs}<main><TurnTree scope={record.scope} saved={record.result}/></main></>
+ return <>{tabs}<section className="turn-tree compare-head">
+  {paths.length>1&&<div className="change-nav"><select aria-label="Lọc thay đổi theo tệp" value={file} onChange={e=>{pick(e.target.value);more(8);expand(null)}}>
     <option value="">Tất cả thay đổi · {paths.length} tệp</option>
     {paths.map(p=><option key={p} value={p}>{p}</option>)}
    </select></div>}
-  <small>{loading?'Đang đối chiếu với phiên AI…':data.error|| (history&&!data.turn?'Bản ghi cục bộ':'Đối chiếu từ nhật ký phiên AI')} · {paths.length} tệp{active?' · Chỉ đọc':''}</small>
-  <section className="action-compare">
-   <header><strong>{heading}</strong>{tabs}<small>{active&&visible.length?'Bấm từng bước để xem mã':''}</small></header>
-  </section></section>
-  {active&&<main><section className="turn-tree action-compare">
+  <small>{loading?'Đang đối chiếu với phiên AI…':data.error||
+    (paths.length===1?paths[0]:history&&!data.turn?'Bản ghi cục bộ':'Đối chiếu từ nhật ký phiên AI')}</small>
+  </section>
+  <main><section className="turn-tree action-compare">
    <div className="action-board compare-grid">
    <h4>Trước · Mã gốc</h4><h4>Sau · Thay đổi đã ghi</h4>
    {!visible.length&&<><p>Không có đoạn mã gốc để đối chiếu.</p><p>{paths.length?'Thiếu chi tiết chỉnh sửa trong bản ghi.':'Chưa ghi nhận thay đổi mã đã lưu.'}</p></>}
@@ -74,6 +63,6 @@ export function Comparison({data={},history,record,tabs,loading,active=true}){
   {visible.length>limit&&<button onClick={()=>more(limit+12)}>Xem thêm {Math.min(12,visible.length-limit)} thay đổi</button>}
   {visible.length>0&&<small>Đọc từ mã · Chưa xác nhận khi chạy. Các dòng ghép theo vị trí trong đoạn sửa. Mũi tên chỉ thứ tự đọc.</small>}
   {!visible.length&&checks.map(({label,text,tone},i)=><div className="compare-check" key={i}><b>{label}</b><span data-tone={tone}>{text}</span></div>)}
-  </section></main>}
+  </section></main>
  </>
 }

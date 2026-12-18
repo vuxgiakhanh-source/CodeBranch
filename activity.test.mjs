@@ -211,6 +211,15 @@ test('live updates retain pinned events and separate agents, runs and revisions'
  assert.match(evidence(items,result),/Chưa kiểm chứng/)
  assert.match(evidence(items,other),/1 lỗi/)
 })
+test('live follow retains the last change across completed read-only turns',()=>{
+ const write={agent:'Codex',run:'edit',task:'edit',file:'PROJECT_CONTEXT.md',label:'Yêu cầu sửa tệp'}
+ const read={agent:'Codex',run:'read',task:'read',file:write.file,label:'Đọc tệp'}
+ const finished={...read,id:'finished',lifecycle:'task_complete'}
+ const started={...read,id:'started',lifecycle:'task_started'}
+ assert.equal(syncObservation([finished,read,started,write],null,true),write)
+ assert.equal(syncObservation([read,started,write],null,true),read)
+ assert.equal(syncObservation([finished,read,write],read,false),read)
+})
 test('bidirectional matching requires explicit run, file version and qualified name',()=>{
  const edit={agent:'A',run:'one',task:'t',action:'Sửa',owner:'Repo',name:'save',file:'x.py',fileVersion:'v1'}
  const call={runtime:true,id:1,qualified:'Repo.save',fn:'save',file:'src/x.py',aiRun:'one',fileVersion:'v1'}

@@ -112,9 +112,8 @@
  <section class="runs" aria-label="Lần chạy gần đây">
   <button id="runtime-guide">＋ Ghi luồng thực thi</button>
   <h4>Lịch sử dự án</h4>
-  <input id="run-search" aria-label="Tìm lượt chạy theo tên, tệp hoặc mã" placeholder="Tìm lượt chạy…">
+  <input id="run-search" aria-label="Tìm lượt chạy theo tên, tệp hoặc mã" placeholder="Tìm lượt hoặc tệp…">
   <small id="history-context" hidden></small>
-  <div id="saved-comparisons" hidden></div>
   <div id="history-list"></div><button id="more-runs">Xem tất cả →</button><h4 id="edit-title">Lần sửa mã</h4><div id="run-list"></div>
  </section>
  <div class="overview"><h4>Trạng thái Git</h4><b id="gitbranch"></b><span id="changed"></span><span id="working"></span><span id="count"></span><span id="lastcommit"></span></div>
@@ -246,10 +245,12 @@
    <p id="chat-status" role="status"></p>
    <section id="chat-file-approval" hidden aria-label="Duyệt thay đổi tệp"></section>
    <div id="chat-files"></div>
-   <textarea id="chat-text" name="message" autocomplete="off" aria-label="Tin nhắn" placeholder="Nhắn cho Codex…" rows="2" maxlength="4000" required></textarea>
+   <textarea id="chat-text" name="message" autocomplete="off" aria-label="Tin nhắn" placeholder="Nhắn cho Codex…" rows="2" maxlength="4000"></textarea>
    <div class="chat-actions">
     <button type="button" id="chat-attach" title="Thêm đường dẫn tệp trên máy" aria-label="Thêm tệp"><i data-icon="Paperclip" aria-hidden="true"></i></button>
     <select id="chat-model" name="model" aria-label="Model cho lượt gửi"><option value="">Model của phiên</option></select>
+    <select id="chat-effort" aria-label="Mức suy luận" disabled><option value="">Suy luận</option></select>
+    <button id="chat-stop" type="button" title="Dừng lượt CodeBranch đang chạy" aria-label="Dừng lượt CodeBranch đang chạy" hidden><span aria-hidden="true">■</span></button>
     <button id="chat-send" type="submit" title="Gửi" aria-label="Gửi" disabled><i data-icon="ArrowUp" aria-hidden="true"></i></button>
    </div>
    <small id="chat-mode"></small>

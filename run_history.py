@@ -89,13 +89,26 @@ class History:
             db.executemany('''INSERT INTO records VALUES(?,?,?,?)
               ON CONFLICT(id) DO UPDATE SET run=excluded.run,stamp=excluded.stamp,payload=excluded.payload
               WHERE records.payload<>excluded.payload''',batch)
+            changed_files = {}
+            for run, path in db.execute('''SELECT DISTINCT records.run, paths.value
+                FROM records, json_each(
+                    CASE WHEN json_extract(payload,'$.action') IS NOT NULL
+                           OR json_extract(payload,'$.saved')=1
+                         THEN json_array(json_extract(payload,'$.file'))
+                         ELSE coalesce(json_extract(payload,'$.confirmedFiles'),'[]') END
+                ) AS paths
+                WHERE paths.type='text' AND paths.value<>''
+                  AND NOT coalesce(json_extract(payload,'$.outside'),0)
+                ORDER BY records.run, paths.value'''):
+                changed_files.setdefault(run, []).append(path)
             summaries=[]
             for key,stamp,raw in db.execute('''SELECT run, latest, payload FROM (
                  SELECT run,payload,max(stamp) OVER(PARTITION BY run) latest,
                  row_number() OVER(PARTITION BY run ORDER BY coalesce(json_extract(payload,'$.outside'),0), json_extract(payload,'$.document') IS NOT NULL DESC,json_extract(payload,'$.action') IS NOT NULL DESC,json_extract(payload,'$.file')<>'' DESC, json_extract(payload,'$.lifecycle') IS NULL DESC,stamp DESC) pos
                  FROM records) WHERE pos=1 ORDER BY latest DESC'''):
                 data=json.loads(raw)
-                summaries.append(dict(id=key,stamp=stamp,event={k:v for k,v in data.items()
+                summaries.append(dict(id=key,stamp=stamp,changedFiles=changed_files.get(key, []),
+                    event={k:v for k,v in data.items()
                     if k in ('agent','label','time','test','exit','action','file','name','state','failed','task','run','topic','document','outside','excerpt','stage','runtime','title','order','running','finished','limited','result','aiRun','lifecycle')}))
         self.modified=self.path.stat().st_mtime_ns
         self.last=batch

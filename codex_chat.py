@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import threading
 import time
+from uuid import uuid4
 
 from codex_turn import run_turn
 from run_history import git_workspace
@@ -69,7 +70,7 @@ def confirmed_files(root, thread, turn):
 _image_lock = threading.Lock()
 
 
-def _request(codex, root, method, params):
+def _request(codex, root, method, params, *, experimental=False):
     with subprocess.Popen(
         [codex, 'app-server'], cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL, text=True, encoding='utf-8', errors='replace',
@@ -114,7 +115,10 @@ def _request(codex, root, method, params):
             raise RuntimeError('Không đọc được lịch sử chat từ Codex.')
 
         try:
-            send('initialize', {'clientInfo': {'name': 'codebranch', 'title': 'CodeBranch', 'version': '0.1.0'}}, 0)
+            init = {'clientInfo': {'name': 'codebranch', 'title': 'CodeBranch', 'version': '0.1.0'}}
+            if experimental:
+                init['capabilities'] = {'experimentalApi': True}
+            send('initialize', init, 0)
             receive(0)
             send('initialized', {})
             send(method, params, 1)
@@ -127,7 +131,12 @@ def _request(codex, root, method, params):
 def _history(codex, root, thread_id, models=False):
     if models:
         result = _request(codex, root, 'model/list', {'limit': 100})
-        return {m['model']: m.get('displayName') or m['model'] for m in result['data'] if not m.get('hidden')}
+        return {m['model']: {
+            'name': m.get('displayName') or m['model'],
+            'efforts': [item['reasoningEffort'] for item in m.get('supportedReasoningEfforts', [])
+                        if item.get('reasoningEffort')],
+            'default': m.get('defaultReasoningEffort'),
+        } for m in result['data'] if not m.get('hidden')}
     return _request(codex, root, 'thread/turns/list',
         {'threadId': thread_id, 'limit': 12, 'sortDirection': 'desc', 'itemsView': 'full'})['data']
 
@@ -261,8 +270,8 @@ def pending_messages(thread_id):
             for key, raw in rows:
                 parts = json.loads(raw)['UserInput']['content']
                 text = '\n'.join(part['text'] for part in parts if part.get('type') == 'text')
-                if text:
-                    result.append(dict(id=str(key), role='user', text=text, pending=True))
+                if text or any(part.get('type') in ('image','localImage') for part in parts):
+                    result.append(dict(id=str(key), role='user', text=text or 'Ảnh đính kèm', pending=True))
             return result
         finally:
             db.close()
@@ -408,53 +417,114 @@ def available_models(root):
         return {}
 
 
-def _compose(message, files):
-    if not isinstance(message, str) or not message.strip() or len(message)>4000 or '\0' in message:
+def _compose(message, files, *, allow_empty=False):
+    if not isinstance(message, str) or (not allow_empty and not message.strip()) or len(message)>4000 or '\0' in message:
         return None
     if files:
         message += '\n\nTệp tham chiếu trên máy này:\n' + '\n'.join(str(f) for f in files)
     return message
 
 
-def _send_turn(codex, root, thread, message, model, files):
+def _validate_model(root, model, effort):
+    if not isinstance(effort, str) or (effort and not model):
+        return 'Hãy chọn model trước khi chọn mức suy luận.'
+    if model:
+        option = available_models(root).get(model)
+        if not option:
+            return 'Model không còn khả dụng. Mở lại Chat để cập nhật.'
+        if effort and effort not in option['efforts']:
+            return 'Model này không hỗ trợ mức suy luận đã chọn. Tin chưa gửi.'
+
+
+def _queue_text(codex, root, thread, text):
+    try:
+        result = subprocess.run(
+            [codex, 'queue', '--thread', thread, '--message=' + text, '--resume'],
+            cwd=root, capture_output=True, timeout=30, creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return {'error': 'Chưa xác nhận Codex đã xếp hàng. Kiểm tra lịch sử và hàng đợi trước khi gửi lại.'}
+    if result.returncode:
+        return {'error': 'Codex không xác nhận đã xếp hàng. Kiểm tra hàng đợi trước khi gửi lại.'}
+    return {'threadId': thread, 'sent': True, 'completed': False, 'queued': True}
+
+
+def _queue_images(codex, root, thread, text, images):
+    message_id = str(uuid4())
+    inputs = [{'type': 'text', 'text': text}] if text else []
+    inputs.extend({'type': 'localImage', 'path': str(path)} for path in images)
+    try:
+        response = _request(codex, root, 'thread/queue/add', {
+            'threadId': thread, 'clientUserMessageId': message_id, 'input': inputs,
+        }, experimental=True)
+        submission = response.get('queuedSubmission') if isinstance(response, dict) else None
+        if isinstance(submission, dict) and submission.get('id') and submission.get('clientUserMessageId') == message_id:
+            return {'threadId': thread, 'sent': True, 'completed': False, 'queued': True}
+    except (OSError, RuntimeError, queue.Empty, KeyError):
+        pass
+    return {'error': 'Chưa xác nhận Codex đã xếp hàng tin kèm ảnh. Kiểm tra lịch sử và hàng đợi trước khi gửi lại.'}
+
+
+def _split_attachments(files):
     images, references = [], []
     for file in files or ():
         if Path(file).suffix.lower() in ('.png', '.jpg', '.jpeg', '.webp'):
             images.append(file)
         else:
             references.append(file)
-    text = _compose(message, references)
+    return images, references
+
+
+def _send_turn(codex, root, thread, message, model, files, effort=''):
+    images, references = _split_attachments(files)
+    text = _compose(message, references, allow_empty=bool(images))
+    if effort:
+        return run_turn(codex, root, thread, text, model, images, effort=effort)
     if images:
         return run_turn(codex, root, thread, text, model, images)
     return run_turn(codex, root, thread, text, model)
 
 
-def start_conversation(root, message, model, files):
-    message = _compose(message, ())
+def start_conversation(root, message, model, files, *, effort=''):
+    message = _compose(message, (), allow_empty=bool(_split_attachments(files)[0]))
     if message is None:
-        return {'error': 'Nhập tin nhắn từ 1 đến 4.000 ký tự.'}
+        return {'error': 'Nhập văn bản tối đa 4.000 ký tự hoặc đính kèm ảnh.'}
     codex = executable()
     if not codex:
         return {'error': 'Không tìm thấy Codex CLI trên máy.'}
-    if model and model not in available_models(root):
-        return {'error': 'Model không còn khả dụng. Mở lại Chat để cập nhật.'}
-    return _send_turn(codex, root, None, message, model, files)
+    if error := _validate_model(root, model, effort):
+        return {'error': error}
+    return _send_turn(codex, root, None, message, model, files, effort)
 
 
-def send_selection(root, thread, message, model, files, *, still_selected=None):
-    message = _compose(message, ())
+def send_selection(root, thread, message, model, files, *, still_selected=None, effort=''):
+    images, references = _split_attachments(files)
+    message = _compose(message, (), allow_empty=bool(images))
     if message is None:
-        return {'error': 'Nhập tin nhắn từ 1 đến 4.000 ký tự.'}
+        return {'error': 'Nhập văn bản tối đa 4.000 ký tự hoặc đính kèm ảnh.'}
     codex = executable()
     if not codex:
         return {'error':'Không tìm thấy Codex CLI trên máy.'}
-    if model and model not in available_models(root):
-        return {'error': 'Model không còn khả dụng. Mở lại Chat để cập nhật.'}
+    if error := _validate_model(root, model, effort):
+        return {'error': error}
     try:
         turns = _history(codex, root, thread)
         if any(i.get('text','').strip()=='<EXTERNAL SESSION IMPORTED>' for t in turns for i in t['items']):
             return {'error': 'Phiên nhập từ ngoài chỉ cho phép đọc.'}
-        if active_turn(thread):
+        pending = pending_messages(thread) if images or still_selected is not None else []
+        active = active_turn(thread)
+        if (images and active) or pending:
+            if still_selected is not None and not still_selected():
+                return {'error': 'Dự án đã thay đổi. Tin chưa gửi.'}
+            if not turns or pending is None:
+                return {'error': 'Chưa xác minh được phiên hoặc hàng đợi. Tin chưa gửi.'}
+            if any(not Path(path).is_file() for path in files or ()):
+                return {'error': 'Một tệp đính kèm không còn khả dụng. Tin chưa gửi.'}
+            text = _compose(message, references, allow_empty=bool(images))
+            if images:
+                return _queue_images(codex, root, thread, text, images)
+            return _queue_text(codex, root, thread, text)
+        if active:
             if still_selected is None:
                 return {'error':'Codex đang xử lý lượt trước. Tin chưa gửi, đã giữ bản nháp.'}
             deadline = time.monotonic() + 1800
@@ -469,7 +539,20 @@ def send_selection(root, thread, message, model, files, *, still_selected=None):
             return {'error': 'Phiên đang bận hoặc chưa xác minh được hàng đợi. Hãy kiểm tra trong Codex.'}
         if any(not Path(file).is_file() for file in files or ()) and still_selected is not None:
             return {'error': 'Một tệp đã chọn không còn khả dụng. Tin chưa gửi.'}
-        return _send_turn(codex, root, thread, message, model, files)
+        result = _send_turn(codex, root, thread, message, model, files, effort)
+        if not result.get('writerBusy'):
+            return result
+        if still_selected is not None and not still_selected():
+            return {'error': 'Dự án đã thay đổi. Tin chưa gửi.'}
+        if pending_messages(thread) != []:
+            return {'error': 'Hàng đợi vừa thay đổi hoặc chưa đọc được. Tin chưa gửi.'}
+        images, references = _split_attachments(files)
+        text = _compose(message, references, allow_empty=bool(images))
+        if images:
+            if any(not Path(path).is_file() for path in images):
+                return {'error': 'Một ảnh đính kèm không còn khả dụng. Tin chưa gửi.'}
+            return _queue_images(codex, root, thread, text, images)
+        return _queue_text(codex, root, thread, text)
     except (OSError,RuntimeError,queue.Empty,KeyError):
         pass
     return {'error': 'Chưa xác nhận được kết quả. Kiểm tra phiên trong Codex trước khi gửi lại.'}

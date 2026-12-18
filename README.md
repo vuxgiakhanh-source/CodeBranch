@@ -38,7 +38,7 @@ Install and sign in to your chosen CLI under the same Windows account. In **Chat
 | Claude Code | `claude` | Select a model and review the permission mode. |
 | Antigravity | `agy` | Use a CLI session to send messages. IDE logs are read-only. |
 
-If **Gửi** (Send) is unavailable, check the CLI in PowerShell, sign in and reopen CodeBranch. Requests can use your provider quota. Agents can read and change files or run commands according to their permissions.
+CodeBranch detects the supported CLIs on the current Windows account. To verify a fresh checkout, run the command for your provider in PowerShell: `codex --version`, `claude --version`, or `agy --version`. Then open CodeBranch normally, select the project and provider, and select a session from that project or choose **+ Mới**. The version command checks that the CLI launches. Sending a prompt also requires an authenticated provider account. Requests can use your provider quota and run with the selected permissions.
 
 ## Try it on a small project
 

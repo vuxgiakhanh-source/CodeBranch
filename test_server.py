@@ -279,10 +279,36 @@ def example(student_id: int, flag=False, token='secret'):
             second=dict(event,sessionKey='two')
             runs=a.save([dict(event,exit=0),second],[])
             self.assertEqual(len(runs),2)
+            self.assertEqual({run['id']: run['changedFiles'] for run in runs},
+                             {key: ['x.ts'], second['run']: []})
             self.assertEqual(len(a.load(key)['events']),1)
             self.assertEqual(a.load(key)['events'][0]['exit'],0)
             self.assertEqual(a.load(key)['changes'][0]['diff'],'+added')
             self.assertEqual(b.load(other['run'])['events'][0]['label'],'B')
+
+class CodexSavedFileTest(unittest.TestCase):
+    def test_completed_file_changes_keep_exact_thread_turn_and_project(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp)
+            root=base/'project'
+            root.mkdir()
+            log=base/'session.jsonl'
+            item=dict(type='FileChange',id='edit',status='completed',changes={
+                str(root/'a.tsx'):{'unified_diff':'@@ -1 +1 @@\n-old\n+new'},
+                str(root/'b.css'):{'unified_diff':'@@ -1 +1 @@\n-old\n+new'},
+                str(base/'outside.tsx'):{'unified_diff':'outside'},
+            })
+            payload=dict(type='item_completed',thread_id='right',turn_id='turn',item=item)
+            stamp='2026-12-19T00:00:00Z'
+            messages=[dict(type='event_msg',timestamp=stamp,payload=data) for data in
+                      (dict(payload,thread_id='other'),dict(payload,item=dict(item,status='failed')),payload)]
+            log.write_text(''.join(json.dumps(event)+'\n' for event in messages),encoding='utf8')
+            feed=server.Feed()
+            feed.read(log,root,'right')
+            feed.read(log,root,'right')
+            self.assertEqual([(e['file'],e['task'],e['saved']) for e in feed.archive],
+                             [('a.tsx','turn',True),('b.css','turn',True)])
+
 
 class WatchTest(unittest.TestCase):
     def test_watch_keeps_running_after_an_unexpected_error(self):

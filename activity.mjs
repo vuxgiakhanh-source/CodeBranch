@@ -582,9 +582,14 @@ export function syncObservation(items,selected,follow){
  }
  const head=items[0]
  if(!head)return null
- const scope=taskItems(items,head)
- return scope.find(e=>!e.lifecycle&&(e.fn||e.name||e.file||e.patchFiles?.length))||
-   scope.find(e=>!e.lifecycle)||head
+ const change=e=>!e.lifecycle&&!e.outside&&!e.ambiguous&&!e.failed&&!(e.exit>0)&&
+   (e.action||e.saved||e.patchFiles?.length||e.file&&/^Yêu cầu (sửa|ghi) tệp/.test(e.label||''))
+ const active=head.task&&!head.runtime&&taskItems(items,head).find(e=>e.lifecycle)
+ const focus=head.runtime||active?.lifecycle==='task_started'?head:
+   items.find(e=>e.run&&e.task&&change(e))||head
+ const scope=taskItems(items,focus)
+ return scope.find(change)||scope.find(e=>!e.lifecycle&&(e.fn||e.name||e.file||e.patchFiles?.length))||
+   scope.find(e=>!e.lifecycle)||focus
 }
 export function matchingCalls(origin,targets,prefix=''){
  if(!origin?.fileVersion||origin.ambiguous)return []
