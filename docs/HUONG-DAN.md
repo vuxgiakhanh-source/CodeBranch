@@ -253,9 +253,16 @@ Ví dụ chuyển sang dự án JavaFX mẫu có FXML khai báo nút **Nạp ti�
 
 ![Tổng quan Nạp tiền](guide/overview.png)
 
-3. Chọn **Tuần tự**. Đọc từ trên xuống theo mũi tên giữa giao diện, controller và lớp liên quan. `deposit()` gọi `valid()` rồi mới lấy số tiền và gọi dịch vụ nếu hợp lệ. Vùng cam, khi có, đánh dấu nhánh ngoại lệ. Kéo nền để đọc tiếp luồng dài.
+3. Chọn **Tuần tự**. Đọc từ trên xuống theo mũi tên giữa giao diện, controller và lớp liên quan. Kéo nền để đọc tiếp luồng dài. Trong ví dụ này, nút **Nạp tiền** gọi `deposit()` ở controller, lấy số tiền qua `amount()` rồi chuyển cho `WalletService.deposit()`.
 
-![Tuần tự JavaFX của thao tác Nạp tiền](guide/sequence.png)
+![Nạp tiền với hai nhãn ngoại lệ màu cam và showError trong khối catch](guide/sequence.png)
+
+**Đọc hai đường đi trong ảnh**
+
+- **Bình thường, nền vàng kem.** Khi số tiền hợp lệ, dịch vụ gọi `save()`.
+- **Ngoại lệ, màu cam.** Với số tiền không dương, dịch vụ có thể ném `IllegalArgumentException` ở `WalletService.java:4`. Controller bắt ngoại lệ ở `Wallet.java:7` rồi gọi `showError()` trong khối `catch`. Trường hợp này bỏ qua `save()`.
+
+Hai nhãn viền cam chỉ nơi có thể ném và nơi bắt ngoại lệ. Nền cam đánh dấu lời gọi xử lý lỗi. Sơ đồ đọc từ mã có thể đặt cả hai nhánh trên cùng một hình. Muốn biết nhánh nào thực sự chạy, hãy đối chiếu bản ghi tương ứng. Một điều kiện `if` đơn thuần chưa đủ để đánh dấu ngoại lệ.
 
 Với web có API, phân biệt đối số gửi từ frontend, tham số khai báo ở handler và giá trị đo lúc chạy. Nếu thiếu tuyến khớp duy nhất hoặc thiếu bản ghi, giữ phần đó ở trạng thái cần kiểm tra.
 
@@ -312,14 +319,14 @@ npm.cmd run build
 
 ### Tự kiểm tra bản nguồn
 
-Trong thư mục CodeBranch, chạy từng lệnh. Kiểm thử có thể mở tiến trình và máy chủ thử. Smoke test mở cửa sổ ẩn và kiểm tra giao diện. Xem thời gian báo cáo để tránh đọc nhầm kết quả cũ.
+Trong thư mục CodeBranch, chạy từng lệnh. Kiểm thử có thể mở tiến trình và máy chủ thử. Smoke test mặc định mở cửa sổ ẩn và kiểm tra chính thư mục CodeBranch, kể cả khi bạn vừa dùng AI ở dự án khác. Đợi lệnh kết thúc trước khi đọc báo cáo. Xem thời gian báo cáo để tránh đọc nhầm kết quả cũ.
 
 ```powershell
 node --check app.js
 npm.cmd test
 .\.venv\Scripts\python.exe -m unittest discover
 $start = Get-Date
-.\.venv\Scripts\python.exe desktop.py --project "$PWD" --smoke-test
+.\.venv\Scripts\python.exe desktop.py --smoke-test
 $file = Get-Item "$env:LOCALAPPDATA\CodeBranch\smoke.txt"
 $file.LastWriteTime -gt $start
 Get-Content $file.FullName

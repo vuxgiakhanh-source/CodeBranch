@@ -900,13 +900,27 @@ class DesktopAPI:
         return True
 
 
+def smoke_ready(snapshot, target, view):
+    # The first snapshot has files and visible nodes, but no function index yet.
+    version = snapshot.get('index', {}).get('version')
+    if (not version or version.startswith('loading-')
+            or snapshot.get('project', {}).get('key') != target):
+        return False
+    return view.evaluate_js(f"""Boolean(
+        typeof projectKey !== 'undefined' && projectKey === {json.dumps(target)}
+        && typeof version !== 'undefined' && version === {json.dumps(version)}
+        && document.querySelector('#startup')?.hidden
+        && document.querySelector('.react-flow__node button')
+        && document.querySelector('#repo').options.length && window.pywebview.api
+    )""")
+
+
 def smoke_test():
-    import time
+    global smoke_passed
     try:
         deadline = time.monotonic() + 45
         while time.monotonic() < deadline:
-            ok = window.evaluate_js("Boolean(document.querySelector('.react-flow__node button') && document.querySelector('#repo').options.length && window.pywebview.api)")
-            if ok:
+            if smoke_ready(server.snapshot, server.requested, window):
                 window.evaluate_js(
                     'window.pywebview._returnValuesCallbacks["chat_history"]["404"]({value: "null"})'
                 )
@@ -1287,6 +1301,7 @@ def smoke_test():
                 if window.evaluate_js('window.testErrors.length'):
                     raise RuntimeError(str(window.evaluate_js('window.testErrors.slice(-3)')))
                 (storage / 'smoke.txt').write_text('OK',encoding='utf8')
+                smoke_passed = True
                 return
             time.sleep(.5)
         report=window.evaluate_js("""[window.testErrors.slice(-4), document.querySelector('.tag').textContent,
@@ -1317,6 +1332,7 @@ if __name__ == '__main__':
     storage = Path(os.environ['LOCALAPPDATA']) / 'CodeBranch'
     storage.mkdir(exist_ok=True)
     testing = '--smoke-test' in sys.argv
+    smoke_passed = False
     if '--codex-mxc' in sys.argv:
         os.environ['CODEBRANCH_CODEX_MXC'] = '1'
     try:
@@ -1325,7 +1341,10 @@ if __name__ == '__main__':
         if '--project' in sys.argv:
             server.DEFAULT_ROOT=Path(sys.argv[sys.argv.index('--project')+1]).resolve()
             server.requested=server.project_id(server.DEFAULT_ROOT)
-        elif not testing:
+        elif testing:
+            # Keep the self-test on this installation, even when a different AI log is newest.
+            server.requested = server.project_id(server.DEFAULT_ROOT)
+        else:
             last = read_chat_checkpoint(storage / 'chat-state' / 'last.json').get('root')
             if isinstance(last, str) and Path(last).is_dir():
                 server.DEFAULT_ROOT = Path(last).resolve()
@@ -1387,4 +1406,6 @@ if __name__ == '__main__':
         (storage / ('smoke.txt' if testing else 'error.log')).write_text(traceback.format_exc(),encoding='utf8')
         if not testing:
             ctypes.windll.user32.MessageBoxW(0, str(storage / 'error.log'), 'CodeBranch', 16)
+        sys.exit(1)
+    if testing and not smoke_passed:
         sys.exit(1)

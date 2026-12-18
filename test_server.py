@@ -8,6 +8,23 @@ import server
 
 
 class TestCodeBranch(unittest.TestCase):
+    def test_smoke_waits_for_selected_project_and_rendered_index(self):
+        from desktop import smoke_ready
+        from unittest.mock import Mock
+        view = Mock()
+        state = dict(project=dict(key='demo'), index=dict(version='loading-demo'))
+        self.assertFalse(smoke_ready({}, 'demo', view))
+        self.assertFalse(smoke_ready(state, 'demo', view))
+        state['index']['version'] = 'ready123'
+        self.assertFalse(smoke_ready(state, 'other', view))
+        view.evaluate_js.assert_not_called()
+        view.evaluate_js.side_effect = [False, True]
+        self.assertFalse(smoke_ready(state, 'demo', view))
+        self.assertTrue(smoke_ready(state, 'demo', view))
+        condition = view.evaluate_js.call_args.args[0]
+        self.assertIn('projectKey === "demo"', condition)
+        self.assertIn('version === "ready123"', condition)
+
     def test_completed_paths_by_project_thread_and_turn(self):
         from codex_chat import format_messages, confirmed_files
         with tempfile.TemporaryDirectory() as tmp:
