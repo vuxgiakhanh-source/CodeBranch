@@ -6,7 +6,7 @@ a = Analysis(
     pathex=[],
     binaries=[],
     datas=[(file, '.') for file in (
-        'JavaLinks.java', 'analyze.cjs', 'business.cjs', 'index.html', 'app.js', 'flow.js', 'flow.css',
+        'JavaLinks.java', 'analyze.cjs', 'business.cjs', 'business-ui5.cjs', 'business-spring.cjs', 'business-query.cjs', 'index.html', 'app.js', 'flow.js', 'flow.css',
         'CodeBranch.ico', 'THIRD_PARTY_NOTICES.txt',
         'trace_run.py', 'trace_node.cjs', 'run_history.py', 'RUNTIME.md',
     )]

@@ -227,3 +227,69 @@ business.jsx, app.js và studio.css tách vùng cuộn sơ đồ với bảng ch
 
 ## 15/12/2026 — Thanh zoom và nhóm điều khiển
 index.html, app.js và studio.css thêm thanh trượt 50–250% trong nhóm zoom các tầng dùng detail-zoom, đồng bộ nút trừ, cộng và về 100%. Các nút chi tiết lượt, theo dõi và ngừng cập nhật chuyển vào Tùy chọn với nhãn chữ. page-map.jsx hiện nhãn Đặt lại bố cục. Đã build, node --check app.js và 33 test JS đạt. Đã kéo từ 100% về 70% trong CodeBranch Vision LMS, mở Tùy chọn kiểm tra nhãn và đóng lại. Chưa kiểm tra bản đóng gói.
+
+## 19/12/2026 — Thiết lập máy nguồn và đồng bộ smoke test
+
+- Đã dùng Python 3.12.10 tại `C:\Users\HP\AppData\Local\Programs\Python\Python312\python.exe` để tạo `.venv`, cài toàn bộ `requirements-desktop.txt`, chạy `npm.cmd ci` và `npm.cmd run build`. Máy có Node.js 26.13.0, npm 11.20.0, Git 2.53.0, Codex CLI 0.173.0-alpha.4.1 và Claude Code 2.1.352. Chưa cài Antigravity vì đây là nguồn tùy chọn.
+- Smoke test ban đầu phát hiện selector cũ: nút **Xem sơ đồ** đã chuyển khỏi tiêu đề sang nhóm tùy chọn kỹ thuật. `desktop.py` nay mở tab kỹ thuật, chờ nhóm tùy chọn render rồi bấm đúng nút; không đổi hành vi ứng dụng.
+- Đã kiểm tra `node --check app.js`, 81 kiểm thử JavaScript và 170 kiểm thử Python đều đạt. Sau khi sửa smoke test, `py_compile desktop.py` đạt và báo cáo `%LOCALAPPDATA%\CodeBranch\smoke.txt` được ghi mới lúc 12:07:26 ngày 19/12/2026 với nội dung `OK`.
+- Đây là bản chạy từ mã nguồn. Chưa đóng gói hoặc thử `CodeBranch.exe`; chưa gửi tin Chat thật và chưa cài nguồn Antigravity.
+
+## 19/12/2026 — Sơ đồ chức năng OpenUI5 của Lena
+
+- Đã tái hiện trong cửa sổ Lena: phần Nghiệp vụ chỉ hiện danh sách hàm. Thư mục gốc không có Git, bộ phân tích JS trước đó vẫn gọi Git, và cấu hình tuyến OpenUI5 chưa được hỗ trợ.
+- `business_ui5.py` đọc tuyến và đích trong manifest, nối tới view XML và controller JS/TS có khai báo khớp. `desktop.py` đưa kết quả vào Sơ đồ chức năng và cấp danh sách tệp cho `business.cjs` khi dự án không có Git. Phân tích dựa trên mã hiện tại, chưa có bằng chứng chạy hoặc liên kết nghiệp vụ tới API Java.
+- Đã build, qua 81 test JS và 17 test `test_business` gồm ca OpenUI5 không có Git. Trên bản nguồn Lena đã thấy 12 tuyến, mở Budgeting ở Tổng quan và Tuần tự, rồi quay lại toàn dự án. Chưa chạy ứng dụng Lena, chưa chạy lại smoke tự động hoặc bản đóng gói cho thay đổi này.
+
+## 19/12/2026 — Budgeting từ OpenUI5 tới Spring Java
+
+- `business_ui5.py`, `business-ui5.cjs` và `business.cjs` nối sự kiện XML hoặc `attachMatched` tới controller, lần theo lời gọi cục bộ và wrapper HTTP rồi khớp duy nhất phương thức và đường dẫn với khai báo Spring. `sequence-map.jsx` có nhóm theo thao tác, bằng chứng từng bước và tùy chọn hiện cập nhật model. `business.jsx` đưa đường dẫn XML → controller → `Api.ts` → handler Java sang Kiến trúc và Chi tiết. `CodeBranch.spec` đã thêm tài nguyên Node mới.
+- Trên bản nguồn Lena, Budgeting hiện hai API. Mở trang hoặc làm mới nối `GET /api/planning-periods` tới `PlanningPeriodController.list()` rồi gọi danh sách ngân sách khi có kỳ mặc định. Đổi kỳ nối `GET /api/budgets?periodId=…` tới `BudgetController.forPeriod()`. Bấm hàng dẫn tới tuyến `budgetDetail`. Đã chọn API ngân sách, mở Kiến trúc, chọn nút Java để đọc `forPeriod()` và quay lại Tuần tự giữ đúng lựa chọn.
+- Kiểm tra bản sao Lena đang mở: bản đồ liệt kê 492 tệp, nhận diện 12 tuyến OpenUI5, 11 tuyến có controller và nhóm lời gọi. Trong các nhóm đã dựng, 25 vị trí HTTP phân biệt theo tệp, dòng, phương thức và URL đều khớp một handler Spring. Số này chỉ tính nguồn và mẫu nhận diện được. Chưa kiểm chứng toàn bộ fragment, lời gọi động, dịch vụ Java xuống cơ sở dữ liệu hoặc đường đi lúc chạy.
+- Build, 81 test JS, 17 test `test_business` và kiểm tra lại ca OpenUI5 không Git đều đạt. Chưa chạy máy chủ Lena, smoke tự động hoặc bản đóng gói trong lượt này.
+
+## 19/12/2026 — Tuần tự linh hoạt, ngoại lệ và dữ liệu Spring của Budgeting
+
+- Số cột của trình vẽ Tuần tự lấy từ danh sách thành phần. OpenUI5 thêm dịch vụ HTTP và API Java khi có căn cứ. Phần Spring thêm các cột Service, Repository, Truy vấn và Bảng dữ liệu theo kết quả phân tích. Giữ trình bày hiện tại của các bộ đọc khác. Tách `.catch()` và callback từ chối của `.then()` khỏi nhánh chính. Hiện `catch` Java và `throw new` từ mã nếu nhận diện được, chỉ gợi ý advice khớp loại lỗi nếu lỗi thoát tới Spring.
+- `business-spring.cjs` đọc kiểu Java, lời gọi, Spring Data, `@Query`, `@Table` và DDL migration. Truy vấn sinh từ tên được ghi nhãn riêng, chưa biết SQL ORM phát ra. Hỗ trợ cả dự án Spring chỉ có backend. Nút **Vị trí chưa nối** mở dòng mã và lý do, ví dụ kiểu `JwtPrincipal`, `EmployeeService` hoặc phương thức thiếu khai báo tĩnh.
+- Lena: `PlanningPeriodController.list()` nối tới `planning_period`, `org_unit`, `budget`, `training_request`. `BudgetController.forPeriod()` nối tới `budget`, `org_unit`, `audit_log`, `training_request`. Phân tích ghi 12 vị trí chưa nối ở API kỳ và 8 ở API ngân sách. Hai API không có khối catch Java được nhận diện trong các hàm đã nối. Controller OpenUI5 có `.catch()` ở dòng 171 và 188; đã thấy nhánh lỗi trong giao diện.
+- Đã build, qua 81 test JS, 18 test `test_business` và chạy lại hai ca OpenUI5/Spring sau sửa nhánh lỗi. Đã xem bốn cột ở Đổi kỳ, mở năm cột qua **Xem phần xử lý**, đối chiếu `drawnByBudget()` và `Budget.java` / `V5__budget.sql` dòng 9. Chưa chạy Lena, xác nhận truy vấn thực thi, chạy smoke tự động hoặc bản đóng gói. Framework khác, mã sinh và phân giải động cần bộ đọc hoặc bằng chứng bổ sung.
+
+## 19/12/2026 — Rà soát tám vị trí Budgeting và phạm vi đọc dự án
+
+- `business-spring.cjs` bỏ comment khỏi khi đếm đối số Java và nối `BudgetView.of()`. Bốn vị trí getter `Budget.getId()`, `getStatus()` và hai `getUnitCode()` trỏ tới trường và `@Getter`. Ghi đây là suy luận từ mã, chưa xác minh bytecode do Lombok sinh; không suy luận khi có cấu hình Lombok hoặc accessor ngoài mẫu hỗ trợ. Nhận diện Java record accessor từ khai báo thành phần.
+- Nối `scope.getClass()` tới hàm JDK và khai báo kiểu `AccessScope`. Mục **Cần chạy thật** giữ riêng câu hỏi phạm vi quyền thực tế của lần gọi. Hai vị trí **Vị trí chưa nối** còn thiếu mã hoặc bytecode phụ thuộc, gồm `JwtPrincipal.getPersonalNumber()` và `EmployeeService.getRolesForEmployee()`. Đã đối chiếu import, POM và tìm trong bản sao Lena cũng như cache Maven trên máy; chưa thấy hai thư viện tương ứng. Chưa chạy Lena, chưa biết dữ liệu quyền thực tế hoặc SQL do ORM phát ra.
+- **Phạm vi đọc** có tìm đường dẫn, lọc trạng thái và mở tệp trong Bản đồ dự án. Trên giao diện Lena ghi 492 tệp trong danh mục: 97 tệp có bằng chứng liên kết sơ đồ, 200 tệp có chỉ mục hàm chưa vào sơ đồ, 195 tệp chỉ được liệt kê. Đây là trạng thái theo tệp, không đo bao phủ mọi hàm hay tệp bị loại khỏi danh mục quét.
+- Đã build, kiểm tra cú pháp app.js, qua 81 test JS và 19 test `test_business`. Đã đối chiếu các số trong Phạm vi đọc, mở lại Budgeting → API ngân sách → Xem phần xử lý trên bản nguồn, thấy 2 vị trí chưa nối và 1 vị trí cần chạy thật. Chưa làm smoke tự động hoặc thử bản đóng gói.
+
+## 19/12/2026 — Rà danh mục Lena, fragment, API độc lập và tác vụ định kỳ
+
+- Bộ đọc dùng khai báo OpenUI5/Spring dùng chung: nhận `rootView`, fragment XML gắn tĩnh hoặc `Fragment.load({name, controller:this})` của controller hay lớp trợ giúp được khởi tạo rõ trong mã. Mở API Spring chưa ghép được frontend dưới nhóm riêng. Đọc tác vụ `@Scheduled`, thêm nguồn cho lịch thực tế chưa xác minh. Nhận thêm wrapper tải tệp bằng fetch và hằng chuỗi module ở mẫu có căn cứ. Không suy diễn URL động.
+- Danh mục vẫn 492 tệp. Sau đối chiếu theo tệp: 157 có liên kết sơ đồ, 159 chỉ có chỉ mục hàm, 176 chỉ được liệt kê; tăng 60 tệp có liên kết so với lần trước. Bản đồ có 39 mục: 12 tuyến UI, 1 khung ứng dụng, 23 API Spring chưa nối frontend, 3 tác vụ định kỳ. Cả 13 view và 7 fragment XML trong danh mục đã có ít nhất một liên kết. Chưa xác nhận từng hàm hoặc toàn bộ nghiệp vụ. Nhóm còn lại gồm mã hỗ trợ, cấu hình, tài liệu và tài nguyên, không tự tạo chức năng từ tên tệp.
+- Tuần tự OpenUI5 hiển thị `catch`, `finally` và `throw` có nguồn; Java giữ khai báo `throws`, lệnh ném lại và lời gọi bên trong khối catch ở nhánh lỗi. Request Export còn hai vị trí không phân biệt được overload của `RequestSpecifications.of`. Bộ đọc cú pháp toàn dự án vẫn báo tệp `RequestSpecifications.java`; có thể giữ các khai báo Java đọc được xung quanh. JPA Specification cần dữ liệu thử và log SQL; tác vụ định kỳ cần cấu hình hiệu lực và nhật ký. Vẫn giữ các điểm thiếu phụ thuộc như hai thư viện Budgeting đã ghi trước.
+- Build, 81 test JS và 20 test `test_business` đạt. Đã mở bản nguồn, đối chiếu tổng 39 mục sau bỏ đếm trùng khung, rồi mở YearEndCloseJob → Tuần tự và thấy nhánh `catch (RuntimeException e)`. Chưa chạy Lena, job, smoke tự động hoặc bản đóng gói.
+
+## 19/12/2026 — Tự nhận framework khi mở repo
+
+- `framework_scan.py` nhận diện stack từ tệp khai báo và mẫu import trong danh mục dự án, kể cả nhiều stack trong thư mục con. Bộ đọc dựng sơ đồ tĩnh ở nền. **Framework** trong Nghiệp vụ chỉ rõ có sơ đồ, mới đọc một phần, thiếu điểm vào, thiếu công cụ hay chưa có bộ đọc, kèm tệp làm căn cứ. Phạm vi đọc và chỉ mục hàm vẫn dùng được khi chưa dựng được sơ đồ.
+- FastAPI đọc độc lập với Node.js, thêm API chỉ có backend, lấy đường dẫn khi include router tương đối có đích duy nhất. Giữ tách handler Java và Python đã nối. Next.js, TanStack Router, React/JSX, OpenUI5, Spring Java, JavaFX và pywebview dùng bộ đọc hiện có. Vue, Django, Flask, Express và các stack đã nhận diện mà chưa có bộ dựng sơ đồ được báo rõ. Không thực thi mã hay script cài gói của repo để nhận diện.
+- Kết quả lưu theo dự án, danh mục và phiên bản tệp khai báo. Bộ đọc báo lỗi tạm được thử lại, thiếu Git thì quét tệp trên đĩa. Node.js thiếu chỉ chặn phần cần Node; JDK 17+ hỗ trợ đọc JavaFX sâu hơn. Tuyến động, cách đăng ký mà bộ đọc chưa hiểu và framework chưa có adapter vẫn có thể thiếu sơ đồ.
+- Đã build, kiểm tra cú pháp, qua 81 test JS và 46 test Python thuộc `test_business test_server test_contract`. Repo mẫu trộn Next.js, FastAPI, Vue tự dựng `/report` và `GET /items`, Vue có thông báo chưa có bộ đọc. Mô phỏng thiếu Node vẫn dựng FastAPI. Đã mở bảng Framework của repo mẫu trên bản nguồn; API đọc Lena vẫn trả 39 mục. Chưa chạy dự án được phân tích, smoke tự động hoặc bản đóng gói.
+
+## 19/12/2026 — Thử mở repo thật hospitality-web
+
+- Mở qua bộ chọn thư mục của bản nguồn trên cửa sổ tổng quan sẵn có. CodeBranch tự nhận TanStack Router và React/JSX, lập danh mục 512 tệp và dựng 14 tuyến qua TanStack Router thành 5 nhóm. Đã mở `/bills`, đối chiếu kết quả trên giao diện với `DesktopAPI.business_flows`, rồi để lại sơ đồ toàn dự án cùng bảng Framework.
+- Framework báo React/JSX chưa có sơ đồ riêng và cần liên kết tĩnh được bộ đọc JSX hỗ trợ. `@tanstack/react-start` có trong package.json và plugin Vite nhưng chưa được báo riêng. `__root.tsx` và layout không có đoạn URL `_phone.tsx` không xuất hiện thành mục riêng trong 14 tuyến.
+- Kết quả 14 tuyến chưa có liên kết HTTP. Đã đối chiếu loader `/bills` qua `getListClosedVisitsQueryOptions`, mã Orval và `apiClient` tới `GET /order/closed-visits`; sơ đồ dừng ở lời gọi tạo tùy chọn truy vấn và chưa báo cụ thể chỗ thiếu liên kết. Backend nằm trong repo riêng `hospitality-be`, ngoài phạm vi lần mở này. Cần cấu hình hoặc bản ghi chạy để xác minh base URL, giả lập và kết quả HTTP thực tế.
+- Git của hospitality-web sạch sau khi kiểm tra. Chỉ cập nhật tài liệu bàn giao CodeBranch; không chạy frontend/backend, không chạy lại build, bộ test hoặc bản đóng gói.
+
+## 19/12/2026 — TanStack Start, React Query và API Spring ở repo bên cạnh
+
+- Framework nhận riêng TanStack Start từ khai báo gói/import; 14 tuyến tệp của hospitality-web dùng chung sơ đồ TanStack Router. Layout gốc, SSR và đăng ký động chưa có sơ đồ riêng. Bộ đọc Orval lần theo `queryFn`, hàm sinh request, mutator có đích tĩnh và `fetch`. Sơ đồ tuần tự thêm cột theo các đích có căn cứ, kèm mục Vị trí chưa nối và Cần chạy thật.
+- Với dự án có cấu hình Orval, bộ đọc tìm hợp đồng OpenAPI 3 JSON hoặc YAML dạng khối trong repo Spring Git cùng thư mục. Liên kết ngoài repo cần tiêu đề trùng với client sinh mã, cùng operationId, HTTP method, mẫu đường dẫn và controller khớp duy nhất sau khi áp dụng đường dẫn từ servers. Không chọn thay người dùng khi nhiều tuyến khớp. Cho mở cả tệp đối với bằng chứng ngoài repo đã được phép theo kết quả; dấu phiên bản tính cả tệp liên quan của backend.
+- Đã đối chiếu `/bills` → `getListClosedVisitsQueryOptions` → `listClosedVisits` → `apiClient` → `GET /api/v1/order/closed-visits` → `ClosedVisitController.listClosedVisits` của hospitality-be. Bộ đọc Spring tiếp tục qua cài đặt duy nhất tìm thấy của `OrderService`, tới `ClosedVisits.list`, repository, truy vấn và bốn bảng `plt_parameter`, `ord_visit`, `ord_check`, `ord_order`. Còn một liên kết tĩnh ở `visit.getId()`; đã tìm thấy khai báo trong `BaseEntity`, bộ đọc chưa truy vết lời gọi kế thừa này. Đã loại cảnh báo nhầm tham số JPQL `:from` thành tên bảng.
+- Cần lượt chạy để xác nhận cache/preload, base URL và giả lập, quyền/mã phản hồi, bean được Spring tiêm, truy vấn SQL và dữ liệu thực. Đã build, qua 81 test JS và 47 test Python thuộc `test_business test_server test_contract`, gồm fixture repo khác và trường hợp có hai backend khớp. Đã mở Framework, sơ đồ tuần tự năm cột và phần xử lý Spring của `/bills` trên bản nguồn. Để lại tuần tự `/bills`. Chưa chạy hospitality-web, hospitality-be, smoke tự động hoặc bản đóng gói.
+
+## 19/12/2026 — Chốt thay đổi để đẩy lên origin
+
+- Gom các thay đổi CodeBranch về sơ đồ nghiệp vụ, nhận diện framework, phạm vi đọc và tuần tự vào cùng commit với bundle và test. Đã kiểm tra danh sách tệp và xác nhận `main` đang theo dõi `origin/main` cùng nền commit trước khi đẩy. Kết quả chức năng và giới hạn vẫn theo mục ngay trên.

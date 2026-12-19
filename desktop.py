@@ -20,6 +20,9 @@ from business_backend import attach_backend_calls
 from business_routes import attach_dashboard_architecture, attach_fastapi_routes
 from business_bridge import attach_webview_flows
 from business_javafx import javafx_flows
+from business_ui5 import attach_ui5_chains, ui5_flows
+from framework_scan import analysis_file, detect_frameworks, framework_report
+from business_contracts import spring_neighbors
 from codex_chat import send_selection, available_models, watch_chat, project_threads, prompt_changes, thread_workspace, start_conversation, chat_image
 from codex_chat import command_details
 import antigravity_chat
@@ -188,83 +191,186 @@ class DesktopAPI:
             return {'error': 'Dự án đã thay đổi. Hãy mở lại sơ đồ.'}
         try:
             import hashlib
-            base = Path(state['project']['root'])
+            base = Path(state['project']['root']).resolve()
             def git(*args):
                 return subprocess.run(['git', *args], cwd=base, capture_output=True,
                     creationflags=subprocess.CREATE_NO_WINDOW, timeout=6, check=True).stdout
-            patterns = ('*.tsx','*.jsx','*.ts','*.js','*.py','*.fxml','*.java')
             has_git = (base/'.git').exists() or any((p/'.git').exists() for p in base.parents)
+            git_note = None
             if has_git:
-                files = git('ls-files','-z','--cached','--others','--exclude-standard','--',*patterns)
-            else:
-                files = b'\0'.join(os.fsencode(name) for name,_ in server.overview(base)['files']
-                                   if Path(name).suffix in {pattern[1:] for pattern in patterns})
-            if not files:
-                return {'flows': []}
-            stamp = hashlib.sha256(b'flows-v9\0'+files)
+                try:
+                    catalogue = [os.fsdecode(entry) for entry in git(
+                        'ls-files','-z','--cached','--others','--exclude-standard').split(b'\0') if entry]
+                    added = [os.fsdecode(entry) for entry in git(
+                        'ls-files','-z','--others','--exclude-standard').split(b'\0') if entry]
+                except (OSError, subprocess.SubprocessError):
+                    has_git = False
+                    git_note = {'message': 'Không đọc được Git; đang quét tệp trên đĩa. Chưa so được với lịch sử Git.'}
+            if not has_git:
+                catalogue = [name for name, _ in server.overview(base, use_git=False)['files']]
+                added = []
+            names = sorted(set(name for name in catalogue if analysis_file(name)))
+            added = [name for name in added if analysis_file(name)]
+            stamp = hashlib.sha256(b'flows-v16\0'+b'\0'.join(os.fsencode(name) for name in names))
             if has_git:
                 try:
                     stamp.update(git('rev-parse','HEAD'))
                 except subprocess.CalledProcessError:
                     pass
-            configs = git('ls-files','-z','--cached','--others','--exclude-standard','--','*tsconfig.json') if has_git else b''
-            stamp.update(configs)
-            for entry in (files+b'\0'+configs).split(b'\0'):
-                if entry:
-                    try:
-                        stat = (base / os.fsdecode(entry)).stat()
-                        stamp.update(f'{stat.st_mtime_ns}:{stat.st_ctime_ns}:{stat.st_size};'.encode())
-                    except OSError:
-                        stamp.update(b'missing')
+            for name in names:
+                path = base/name
+                try:
+                    if not path.resolve().is_relative_to(base):
+                        continue
+                    stat = path.stat()
+                    stamp.update(f'{stat.st_mtime_ns}:{stat.st_ctime_ns}:{stat.st_size};'.encode())
+                except OSError:
+                    stamp.update(b'missing;')
+            neighbors = []
+            if any(Path(name).name.startswith('orval.config.') for name in catalogue):
+                neighbors = spring_neighbors(base)
+                for peer in neighbors:
+                    stamp.update(json.dumps([peer['root'], peer['contracts']], sort_keys=True).encode('ascii'))
+                    root = Path(peer['root'])
+                    for name in sorted(set(peer['java'] + peer['sql'] + peer['configs'])):
+                        stamp.update(os.fsencode(name) + b'\0')
+                        try:
+                            path = (root/name).resolve()
+                            if not path.is_relative_to(root):
+                                continue
+                            stat = path.stat()
+                            stamp.update(f'{stat.st_mtime_ns}:{stat.st_ctime_ns}:{stat.st_size};'.encode())
+                        except OSError:
+                            stamp.update(b'missing;')
+            def remember_linked_sources(report):
+                allowed = {}
+                cited = set()
+                for flow in report['flows']:
+                    for group in flow.get('sourceGroups', []):
+                        for row in group['rows']:
+                            http = row.get('http', {})
+                            if http.get('contract') and http.get('backend'):
+                                cited.update(http['backend']['files'])
+                                cited.add(http['contract']['file'])
+                for peer in neighbors:
+                    prefix = '@repo/'+peer['name']+'/'
+                    for file in peer['java'] + peer['sql'] + [entry['file'] for entry in peer['contracts']]:
+                        if prefix+file in cited:
+                            allowed[prefix+file] = (peer['root'], file)
+                self._linked_business_sources = (project, allowed)
+            import shutil
+            # Installing the optional runtime should invalidate a previous scan.
+            node = shutil.which('node')
+            stamp.update(os.fsencode(node or 'no-node'))
+            stamp.update(os.fsencode(os.environ.get('JAVA_HOME', '')))
+            fxml = any(name.lower().endswith('.fxml') for name in names)
+            jdk = None
+            if fxml:
+                from java_links import java_command
+                jdk = java_command()
+                stamp.update(os.fsencode(str(jdk or 'no-jdk')))
             version = stamp.hexdigest()
             if previous == version:
                 return {'unchanged': True}
-            names = [os.fsdecode(entry) for entry in files.split(b'\0') if entry]
-            added = [os.fsdecode(entry) for entry in git('ls-files','-z','--others','--exclude-standard','--',*patterns).split(b'\0')
-                     if entry] if has_git else []
             cache = None
-            if server.fast_start and project == server.project_id(base):
+            if not git_note and server.fast_start and project == server.project_id(base):
                 cache = self._chat_storage / 'maps' / (project+'.json')
                 saved = read_chat_checkpoint(cache)
-                if saved.get('version') == version and isinstance(saved.get('flows'), list):
-                    return {'flows': saved['flows'], 'version': version, 'newFiles': added}
-            flows = []
-            if any(Path(name).suffix in {'.tsx','.jsx','.ts','.js'} for name in names):
-                result = subprocess.run(['node', str(server.HOME / 'business.cjs')],
-                    cwd=base, capture_output=True, timeout=45,
-                    creationflags=subprocess.CREATE_NO_WINDOW, check=True)
-                flows = json.loads(result.stdout)
-                python_files = [name for name in names if name.endswith('.py')]
+                if saved.get('version') == version and isinstance(saved.get('flows'), list) and isinstance(saved.get('diagnostics'), dict):
+                    remember_linked_sources(saved)
+                    return {**saved, 'newFiles': added}
+            evidence, notes = detect_frameworks(base, names)
+            if git_note:
+                notes.append(git_note)
+            failures = {}
+            flows = ui5_flows(base, names) if 'ui5' in evidence else []
+            for flow in flows:
+                flow['framework'] = 'ui5'
+            scripts = [name for name in names if Path(name).suffix.lower() in {'.tsx','.jsx','.ts','.js'}
+                       and not name.endswith(('.min.js','.d.ts'))]
+            java_sources = [name for name in names if name.endswith('.java') and '/src/test/' not in '/'+name] if 'spring' in evidence else []
+            if scripts or java_sources:
+                packages = sorted({Path(name).parent.as_posix() for name in names if Path(name).name == 'package.json'},
+                                  key=len, reverse=True)
+                start_packages = sorted({Path(name).parent.as_posix() for name in evidence.get('tanstack-start', ())
+                                         if Path(name).name in {'package.json', 'vite.config.ts', 'vite.config.js'}})
+                inputs = dict(files=None if has_git else scripts, ui5=[flow['ui5'] for flow in flows],
+                              packages=packages, startPackages=start_packages, neighbors=neighbors,
+                              java=java_sources, sql=[name for name in names if name.endswith('.sql') and '/migration/' in '/'+name])
+                error = None
+                if node:
+                    try:
+                        result = subprocess.run([node, str(server.HOME / 'business.cjs'), '--project-input'],
+                            input=json.dumps(inputs).encode('ascii'), cwd=base, capture_output=True, timeout=45,
+                            creationflags=subprocess.CREATE_NO_WINDOW, check=True)
+                        report = json.loads(result.stdout)
+                        attach_ui5_chains(base, flows, report['ui5']['groups'])
+                        for flow in report['flows']:
+                            flow.setdefault('framework', 'pywebview' if flow.get('bridge') else 'react')
+                        flows.extend(report['flows'])
+                        flows.extend(report['spring'])
+                    except subprocess.TimeoutExpired:
+                        error = 'Bộ đọc Node.js vượt quá 45 giây. Thử mở module nhỏ hơn.'
+                    except subprocess.CalledProcessError as exc:
+                        error = ('Thiếu tài nguyên Tree-sitter hoặc gói Node của CodeBranch. Kiểm tra bản cài CodeBranch.'
+                                 if b'MODULE_NOT_FOUND' in (exc.stderr or b'') or b'.wasm' in (exc.stderr or b'')
+                                 else 'Bộ đọc Node.js dừng khi phân tích mã. Có thể dùng chỉ mục hàm trong lúc này.')
+                    except (OSError, ValueError, KeyError, TypeError):
+                        error = 'Không chạy được hoặc không đọc được kết quả từ bộ phân tích Node.js.'
+                else:
+                    error = 'Không tìm thấy Node.js trong PATH. Bộ đọc JS/TS và Spring Java cần Node.js.'
+                if error:
+                    failures.update((key,error) for key in ('next','tanstack','tanstack-start','react','ui5','spring','pywebview') if key in evidence)
+                    if not failures:
+                        notes.append({'message': error})
+                    cache = None
+            python_files = [name for name in names if name.endswith('.py')]
+            if python_files:
                 dashboard = next((flow for flow in flows
                     if flow.get('file') == 'frontend/src/features/student/dashboard/pages/StudentDashboardPage.tsx'
                     and flow.get('endpoint') == '/student/attendance/totals'), None)
-                check_route = dict(verb='PUT', endpoint='/student/attendance/{session_id}/check-in', api=True)
-                source_routes = [row['http'] for flow in flows for group in flow.get('sourceGroups', [])
-                                 for row in group['rows'] if 'http' in row]
-                attach_fastapi_routes(base, python_files, [*flows, *source_routes, *([check_route] if dashboard else [])])
-                attach_backend_calls(base, python_files, flows, source_routes)
-                if dashboard:
-                    attach_dashboard_architecture(base, names, dashboard, check_route)
+                if 'fastapi' in evidence:
+                    check_route = dict(verb='PUT', endpoint='/student/attendance/{session_id}/check-in', api=True)
+                    source_routes = [row['http'] for flow in flows for group in flow.get('sourceGroups', [])
+                                     for row in group['rows'] if 'http' in row]
+                    # Java and Python may declare the same HTTP path; never replace a resolved Java handler.
+                    candidates = [flow for flow in flows if not flow.get('backend')]
+                    source_routes = [row for row in source_routes if not row.get('backend')]
+                    standalone = attach_fastapi_routes(base, python_files,
+                        [*candidates, *source_routes, *([check_route] if dashboard else [])], include_standalone=True)
+                    attach_backend_calls(base, python_files, [*candidates, *standalone], source_routes)
+                    if dashboard:
+                        attach_dashboard_architecture(base, names, dashboard, check_route)
+                    flows.extend(standalone)
                 flows = attach_webview_flows(base, python_files, flows)
-            if any(name.endswith('.fxml') for name in names):
+            else:
+                flows = [flow for flow in flows if not flow.get('bridge')]
+            if fxml:
                 try:
                     java = javafx_flows(base,names)
-                    if any(not flow.get('javaCompiler') for flow in java):
-                        cache = None  # Retry after a missing JDK or temporary compiler failure.
+                    for flow in java:
+                        flow['framework'] = 'javafx'
+                    if not jdk:
+                        failures['javafx'] = 'Không tìm thấy JDK 17+; chỉ đọc được phần FXML và lời gọi cơ bản.'
+                    elif any(not flow.get('javaCompiler') for flow in java):
+                        failures['javafx'] = 'Bộ phân tích Java chưa xác nhận được đích lời gọi. Đang hiển thị phần FXML đã đọc.'
+                        cache = None
                     flows.extend(java)
                 except (OSError, ValueError, subprocess.SubprocessError):
-                    # Keep the web maps when only the Java part cannot be read.
-                    if not flows:
-                        raise
+                    failures['javafx'] = 'Không đọc được FXML hoặc không chạy được bộ phân tích Java.'
                     cache = None
-            if cache is not None and flows:
+            diagnostics = framework_report(evidence, notes, flows, failures)
+            report = {'flows': flows, 'version': version if not any(failures.values()) and not git_note else None,
+                      'diagnostics': diagnostics, 'newFiles': added}
+            remember_linked_sources(report)
+            if cache is not None and report['version']:
                 try:
-                    write_chat_checkpoint(cache, {'flows': flows, 'version': version})
+                    write_chat_checkpoint(cache, report)
                 except OSError:
                     pass
-            return {'flows': flows, 'version': version, 'newFiles': added}
+            return report
         except (OSError, ValueError, subprocess.SubprocessError):
-            return {'error': 'Không đọc được mã. Kiểm tra Git, Node.js và lịch sử dự án.'}
+            return {'error': 'Không đọc được danh mục mã nguồn. Kiểm tra thư mục còn tồn tại và tài khoản Windows có quyền đọc.'}
 
     def chat_width(self, width=None):
         path = storage / 'chat-width.txt'
@@ -395,11 +501,18 @@ class DesktopAPI:
             return None
         extensions = {'.ts', '.tsx', '.js', '.jsx', '.py', '.java', '.kt', '.fxml', '.css',
                       '.html', '.go', '.rs', '.c', '.h', '.cpp', '.cs', '.php', '.rb'}
-        if Path(file).suffix.lower() not in extensions:
-            return None
-        if not any(name == file for name, _ in workspace.get('files', ())):
-            return None
-        base = Path(workspace['root']).resolve()
+        if file.startswith('@repo/'):
+            source_project, sources = getattr(self, '_linked_business_sources', (None, {}))
+            if source_project != project or file not in sources:
+                return None
+            root, file = sources[file]
+            base = Path(root)
+            if base.resolve() != base:
+                return None
+        else:
+            if Path(file).suffix.lower() not in extensions or not any(name == file for name, _ in workspace.get('files', ())):
+                return None
+            base = Path(workspace['root']).resolve()
         limit = 512 * 1024
         try:
             path = (base / file).resolve()
@@ -1028,12 +1141,17 @@ def smoke_test():
                             time.sleep(.1)
                         else:
                             raise RuntimeError('History did not open results: '+str(window.evaluate_js("Array.from(document.querySelectorAll('.cb-audit'),d=>[d.open,d.querySelector('nav [aria-pressed=true]')?.innerText,d.querySelector('main')?.className])")))
-                        if not window.evaluate_js('''(()=>{
-                            const buttons=[...document.querySelectorAll('.brief-workspace:modal .saved-title button')]
-                            const graph=buttons.find(button=>button.textContent.trim()==='Xem sơ đồ')
-                            graph?.click()
-                            return !!graph
-                        })()'''):
+                        window.evaluate_js("document.querySelector('.brief-workspace:modal .review-tabs button:nth-child(3)').click()")
+                        for _ in range(30):
+                            if window.evaluate_js('''(()=>{
+                                const buttons=[...document.querySelectorAll('.brief-workspace:modal .review-options button')]
+                                const graph=buttons.find(button=>button.textContent.trim()==='Xem sơ đồ')
+                                graph?.click()
+                                return !!graph
+                            })()'''):
+                                break
+                            time.sleep(.1)
+                        else:
                             raise RuntimeError('History did not expose the overview link')
                     for _ in range(30):
                         if window.evaluate_js("""(()=>{

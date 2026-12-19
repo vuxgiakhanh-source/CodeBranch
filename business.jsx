@@ -3,9 +3,9 @@ import {BackendMap,MindMap,PageMindMap,stepNames,useDiagramPan} from './page-map
 import {ChangeMap} from './change-map.jsx'
 import {taskItems} from './activity.mjs'
 import {SourceFilePreview} from './business-step.jsx'
-import React,{useState,useEffect,useRef} from 'react'
+import React,{useState,useEffect,useMemo,useRef} from 'react'
 import {highlightSource} from './engineering.jsx'
-import {isSaved,changeStory,turnProgress,liveHits,backendCall,backendGaps,backendLocations,backendRoute,flowKey,latestLiveWrite,locateWork,projectWrites,shortFile} from './flow-work.mjs'
+import {isSaved,changeStory,turnProgress,liveHits,backendCall,backendGaps,backendLocations,backendRoute,flowFiles,flowKey,latestLiveWrite,locateWork,projectWrites,shortFile} from './flow-work.mjs'
 import {ArrowLeft,GitBranch,CodeXml,Globe,Boxes,Monitor,Eye,Network,GraduationCap,UserRound,Sparkles} from 'lucide-react'
 const fileName=p=>p.split('/').at(-1)
 const dependencyKey=edge=>['dependency',edge.parent,edge.target,edge.line].join(':')
@@ -38,14 +38,15 @@ export function flowStep(f){
      {label:'Dịch vụ HTTP',file:f.api.file,relation:'gọi hàm'},
      {label:backend?'Handler FastAPI':'API',file:backend?.handler.file,detail:f.endpoint,relation:'gửi HTTP'}
    ]:undefined,
-   revision:f.javafx?'Mã hiện tại':f.changed?'Bản làm việc':f.rev.slice(0,7)
+   revision:f.javafx?'Mã hiện tại':f.changed?'Bản làm việc':f.rev?.slice(0,7)||'Mã hiện tại'
  }
 }
 export function Diagram({f,hits,sequence,sequenceLayout,step:given,onStep,initialDetails,sideDetails=false,projectId,before,onSeen,newFiles}){
  const step=given?.root?null:given
  initialDetails??=!!step
  const [pick,set]=useState(step?.key||(f.javafx?'request':f.api?'api':'start'))
- const [drill,setDrill]=useState(()=>step?.key?.startsWith('be|')?step.key.split('|')[1]:null)
+ const standalone=f.springOnly||f.backendOnly
+ const [drill,setDrill]=useState(()=>step?.key?.startsWith('be|')?step.key.split('|')[1]:standalone?'api':null)
  const [mathSteps,showMathSteps]=useState(false)
  const [mode,switchTo]=useState(3)
  const [filePreview,setFilePreview]=useState(null)
@@ -136,9 +137,18 @@ export function Diagram({f,hits,sequence,sequenceLayout,step:given,onStep,initia
    if(inside)return backendLocations(inside).filter(Boolean)
    const match=/^source-(\d+)-(\d+)(-http)?$/.exec(key)
    const row=match&&f.sourceGroups?.[Number(match[1])]?.rows[Number(match[2])]
+   if(row?.http?.querySteps&&match[3]){
+     const {http}=row
+     return [row.ref,row.target,...http.querySteps,http.contract,http.spring?.decorator,
+       ...(http.spring?.refs||[]),http.spring?.handler].filter(Boolean)
+   }
+   if(row?.http?.transport&&match[3]){
+     const {http}=row,spring=http.spring
+     return [row.ref,...http.transport,spring?.decorator,...(spring?.refs||[]),spring?.handler].filter(Boolean)
+   }
    if(row)return (match[3]?[row.ref,row.target,row.http,row.http?.backend?.handler,row.http?.backend?.decorator,
      ...(row.http?.backend?.prefixDefaults||[])]:
-     [row.ref,row.target]).filter(Boolean)
+     [row.ref,...(row.related||[]),row.target]).filter(Boolean)
    return (refs[key]||[]).filter(Boolean)
  }
  // Say what each code block is, so several blocks side by side do not look alike.
@@ -147,8 +157,11 @@ export function Diagram({f,hits,sequence,sequenceLayout,step:given,onStep,initia
    const row=picked&&f.sourceGroups?.[Number(picked[1])]?.rows[Number(picked[2])]
    const http=row?.http?.backend||backend
    return [[row?.ref,'Nơi gọi','call'],[row?.target,'Hàm được gọi','fn'],[row?.http,'Gửi HTTP','http'],
+     [row?.http?.transport?.[0],'Hàm gửi yêu cầu','http'],[row?.http?.transport?.[1],'Lệnh fetch','http'],
+     [row?.http?.spring?.handler,'Hàm Spring Java','server'],[row?.http?.spring?.decorator,'Khai báo tuyến Spring','server'],
      [f.request,'Nơi gọi','call'],[f.signature,f.javafx?'Controller':'Hàm được gọi','fn'],[f.api,'Gửi HTTP','http'],
-     [http?.handler,'Hàm FastAPI','server'],[http?.decorator,'Khai báo tuyến','server'],[http?.registration,'Đăng ký router','server'],
+     ...(row?.http?.querySteps||[]).map(ref=>[ref,ref.label,'http']),[row?.http?.contract,'Hợp đồng OpenAPI','server'],
+     [http?.handler,http?.framework==='Spring'?'Hàm Spring Java':'Hàm FastAPI','server'],[http?.decorator,'Khai báo tuyến','server'],[http?.registration,'Đăng ký router','server'],
      [f.ok,'Khi thành công','ok'],[f.fail,'Khi có lỗi','bad']].find(([known])=>known&&known===ref)
  }
  for(const edge of f.edges)refs[dependencyKey(edge)]=[{file:edge.parent,line:edge.line,code:edge.code}]
@@ -167,6 +180,8 @@ export function Diagram({f,hits,sequence,sequenceLayout,step:given,onStep,initia
  const gaps=opened?backendGaps(opened):[]
  const sourceHttp=/^source-(\d+)-(\d+)-http$/.exec(pick)
  const sourceBackend=sourceHttp?f.sourceGroups?.[Number(sourceHttp[1])]?.rows[Number(sourceHttp[2])]?.http?.backend:null
+ const sourceOrigin=ref=>ref.file.startsWith('@repo/')||sourceBackend?.handler.file.startsWith('@repo/')||opened?.api.querySteps
+   ?'Mã hiện tại':pick==='before'?(f.changed?'HEAD':f.rev.slice(0,7)+'^'):origin
  const backendParams=httpSelected?backend?.parameters||[]:sourceBackend?.parameters||[]
  const relatedFiles=[...new Set([
    ...selected.map(r=>r.file),part?.target,part?.source?.file,
@@ -175,7 +190,7 @@ export function Diagram({f,hits,sequence,sequenceLayout,step:given,onStep,initia
  const badge=path=>{const w=hits.find(v=>v.path===path&&v.active)||hits.find(v=>v.path===path);return w&&<span className={'work-badge'+(w.active?' running':'')}>{w.e.agent} · {w.verb}</span>}
  const overviewPick=f.javafx?pick:(({request:!f.bridge&&f.parts?.length?'api':'request',http:f.bridge?'bridge':'api',response:'api',return:f.bridge?'bridge':'api',rejection:'fail'})[pick]||pick)
  const branches=f.edges.filter(edge=>edge.fresh||hits.some(w=>w.path===edge.target)&&edge.target!==f.api?.file)
- const origin=f.javafx?'Mã hiện tại':f.changed?'Bản làm việc':f.rev.slice(0,7)
+ const origin=f.javafx?'Mã hiện tại':f.changed?'Bản làm việc':f.rev.slice(0,7)||'Mã hiện tại'
  const show=(key,label,route,dependency,quiet)=>{
    const name=label||(key==='start'&&schedule?'Lịch học':title(f))
    const locations=locationsFor(key)
@@ -239,10 +254,33 @@ export function Diagram({f,hits,sequence,sequenceLayout,step:given,onStep,initia
  const Stage=sideDetails?React.Fragment:'div'
  const stageProps=sideDetails?{}:{className:'map-stage','data-details-open':open}
  const view=<>
- {opened&&!sideDetails&&<div className="drill-bar">
-   <button type="button" onClick={closeBackend}><ArrowLeft size={15}/>{title(f).split(' · ')[0]}</button>
+ {!opened&&f.sourceGroups?.some(group=>group.rows.some(row=>row.http?.runtime?.length||row.unresolved))&&
+   <div className="drill-bar">
+     {['unresolved','runtime'].map(kind=>{
+       const entries=f.sourceGroups.flatMap((group,i)=>group.rows.flatMap((row,j)=>{
+         const key='source-'+i+'-'+j
+         if(kind==='runtime')return (row.http?.runtime||[]).map(note=>({key:key+'-http',label:note.reason}))
+         const label=row.unresolved||row.http?.unresolved
+         return label?[{key:key+(row.http?'-http':''),label}]:[]
+       }))
+       return entries.length>0&&<details className="backend-evidence-list" key={kind}>
+         <summary>{kind==='runtime'?'Cần chạy thật':'Vị trí chưa nối'} · {entries.length}</summary>
+         <ul>{entries.map(({key,label},i)=><li key={i}><button onClick={()=>{show(key,label);reveal(true)}}>{label}</button></li>)}</ul>
+       </details>
+     })}
+   </div>}
+ {opened&&<div className="drill-bar">
+   {!standalone&&<button type="button" onClick={closeBackend}><ArrowLeft size={15}/>{title(f).split(' · ')[0]}</button>}
    <code title={opened.verb+' '+opened.endpoint}><b>{opened.verb}</b> {opened.endpoint}</code>
+   {standalone&&!opened.backend.trigger&&<small>{f.backendAmbiguous?'Có nhiều khai báo API cùng dạng đường dẫn.':'Chưa khớp với lời gọi từ giao diện đang phân tích.'}</small>}
    {gaps.length>0&&<small>{gaps.join(' ')}</small>}
+   {opened.backend.framework==='Spring'&&[['unresolved','Vị trí chưa nối'],['runtime','Cần chạy thật']].map(([kind,label])=>{
+     const entries=opened.backend[kind]||[]
+     return entries.length>0&&<details className="backend-evidence-list" key={kind}><summary>{label} · {entries.length}</summary>
+       <ul>{entries.map((entry,i)=><li key={i}>
+         <button onClick={()=>show('be|'+opened.source+'|'+kind+'-'+i,entry.reason)}>{shortFile(entry.file)}:{entry.line} · {entry.reason}</button>
+       </li>)}</ul></details>
+   })}
    {sequence&&opened.backend.calls.some(entry=>entry.kind==='rule')&&<label><input type="checkbox" checked={mathSteps} onChange={event=>showMathSteps(event.target.checked)}/>Hiện hàm tính toán</label>}
  </div>}
  <Stage {...stageProps}>
@@ -259,7 +297,7 @@ export function Diagram({f,hits,sequence,sequenceLayout,step:given,onStep,initia
  </div></div>
  <section className="bm-foot" aria-label="Chi tiết bước">
  <header className="bm-foot-head"><strong className={f.javafx?'java-name':undefined}>{open?(stepLabel||title(f)):''}</strong>
- {deeper&&deeper.backend.calls.length>0&&<button className="mm-details" onClick={()=>openBackend(pick,stepLabel)}>Xem phần xử lý</button>}
+ {deeper&&(deeper.backend.calls.length>0||deeper.backend.framework==='Spring')&&<button className="mm-details" onClick={()=>openBackend(pick,stepLabel)}>Xem phần xử lý</button>}
  {sequence&&below&&<button className="mm-details" onClick={()=>{
    const host=canvas.current
    const edge=host.getBoundingClientRect().bottom
@@ -288,7 +326,7 @@ export function Diagram({f,hits,sequence,sequenceLayout,step:given,onStep,initia
  </div>
  <div><h3>Tệp liên quan</h3><ul>{relatedFiles.map(file=><li key={file} title={file}><code>{fileName(file)}</code></li>)}</ul></div>
  </div>}
- {mode===3&&<div className="bm-proof">{selected.map(r=><section key={r.file+r.line} className={roleOf(r)&&'role-'+roleOf(r)[2]}><small>{roleOf(r)?<b>{roleOf(r)[1]}</b>:<CodeXml size={16}/>}{shortFile(r.file)} · dòng {r.line} · {pick==='before'?(f.changed?'HEAD':f.rev.slice(0,7)+'^'):origin}{projectId&&pick!=='before'&&r.line&&<button type="button" onClick={()=>setFilePreview(r)}>Mở cả tệp</button>}</small><pre><code dangerouslySetInnerHTML={{__html:highlightSource(r.code||'',r.file)}}/></pre></section>)}
+ {mode===3&&<div className="bm-proof">{selected.map(r=><section key={r.file+r.line} className={roleOf(r)&&'role-'+roleOf(r)[2]}><small>{roleOf(r)?<b>{roleOf(r)[1]}</b>:<CodeXml size={16}/>}{shortFile(r.file)} · dòng {r.line} · {sourceOrigin(r)}{projectId&&pick!=='before'&&r.line&&<button type="button" onClick={()=>setFilePreview(r)}>Mở cả tệp</button>}</small><pre><code dangerouslySetInnerHTML={{__html:highlightSource(r.code||'',r.file)}}/></pre></section>)}
  {!selected.length&&<p>Chưa xác định được dòng mã cho phần này.</p>}
  {filePreview&&<SourceFilePreview location={filePreview} projectId={projectId} onClose={()=>setFilePreview(null)}/>}</div>}
  {mode===1&&<div className="bm-chain"><code>{f.file}</code>{f.javafx?<> → <code>{f.controller}.{f.fn}()</code></>:f.bridge?<> → <code>pywebview</code> → <code>{f.signature.file} · {f.fn}()</code></>:f.api&&<> gọi <code>{f.fn}()</code> trong <code>{f.api.file}</code> → <code>{f.verb} {f.endpoint}</code>{backend&&<> → <code>{backend.handler.file} · {backend.name}()</code></>}</>}<div className="work-deps">{f.edges.map((l,i)=><div key={i}>{l.parent} · {l.line} → {l.target} {l.fresh?'(mới)':''}</div>)}</div></div>}
@@ -364,7 +402,6 @@ function ProjectSource({index,prefix='',go,onProjectMap}){
  return <section className="flow-choices project-source" aria-label="Mã nguồn đã lập chỉ mục">
    <h3>Mã nguồn đã lập chỉ mục</h3>
    <p>{files.size} tệp có hàm · {rows.length} hàm và phương thức</p>
-   <p>Chưa nhận diện được sơ đồ nghiệp vụ từ cấu trúc dự án này.</p>
    <button type="button" onClick={onProjectMap}>Mở bản đồ dự án</button>
    {!!rows.length&&<>
      <input type="search" aria-label="Tìm tệp hoặc hàm" placeholder="Tìm tệp, lớp hoặc hàm…" value={query}
@@ -380,7 +417,78 @@ function ProjectSource({index,prefix='',go,onProjectMap}){
  </section>
 }
 
-export function UnifiedMap({projectId,projectName='Dự án',index,onProjectMap,items,liveActivity=[],focus,prefix,go,children,businessStep,onBusinessStep,archived,followingLive,onFollowLive,onBusinessZoomReset,onFlowShown,recordedDiagram,recordedRunId,runtimeFlow,onRuntimeFlow}){
+const coverageLabels={all:'Tất cả tệp',diagram:'Có trong sơ đồ',index:'Có chỉ mục hàm',inventory:'Chỉ trong bản đồ tệp',parseError:'Có lỗi đọc cú pháp'}
+function CoverageFiles({files,index,flows,prefix,onProjectFile}){
+ const [filter,setFilter]=useState('all'),[query,setQuery]=useState(''),[limit,setLimit]=useState(20)
+ const status=useMemo(()=>{
+   const known=new Set(files.map(([file])=>file))
+   const inProject=file=>known.has(file)?file:prefix+file
+   const diagram=new Set(flows.flatMap(flow=>[...flowFiles(flow),...Object.keys(flow.hashes||{})]).map(inProject))
+   const indexed=new Set((index?.rows||[]).map(row=>inProject(row[0])))
+   const errors=new Set(Object.keys(index?.errors||{}).map(inProject))
+   return files.map(([file])=>({file,kind:diagram.has(file)?'diagram':indexed.has(file)?'index':'inventory',parseError:errors.has(file)}))
+ },[files,index,flows,prefix])
+ const counts={diagram:0,index:0,inventory:0}
+ for(const {kind} of status)counts[kind]++
+ const term=query.trim().toLowerCase()
+ const matches=status.filter(({file,kind,parseError})=>(filter==='all'||filter===kind||filter==='parseError'&&parseError)&&file.toLowerCase().includes(term))
+ return <div className="project-coverage-files">
+   <p>{counts.diagram} tệp có trong sơ đồ · {counts.index} tệp có chỉ mục hàm nhưng chưa vào sơ đồ · {counts.inventory} tệp chỉ được liệt kê
+     {status.some(file=>file.parseError)&&' · '+status.filter(file=>file.parseError).length+' tệp có lỗi đọc cú pháp'}</p>
+   <small>Đếm theo danh mục dự án hiện tại. Một tệp có trong sơ đồ vẫn có thể còn hàm chưa nối.</small>
+   <div className="coverage-filters">
+     <input type="search" aria-label="Tìm tệp theo đường dẫn" placeholder="Tìm tệp theo đường dẫn…" value={query}
+       onChange={event=>{setQuery(event.target.value);setLimit(20)}}/>
+     <select aria-label="Trạng thái đọc tệp" value={filter} onChange={event=>{setFilter(event.target.value);setLimit(20)}}>
+       {Object.entries(coverageLabels).map(([kind,label])=><option key={kind} value={kind}>{label}</option>)}
+     </select>
+   </div>
+   <ul>{matches.slice(0,limit).map(({file,kind,parseError})=><li key={file}>
+     <button onClick={()=>onProjectFile(file)} title={file}><code>{file}</code><span>{coverageLabels[kind]}{parseError?' · '+coverageLabels.parseError:''}</span></button>
+   </li>)}</ul>
+   {!matches.length&&<p>Không có tệp khớp.</p>}
+   {matches.length>limit&&<button onClick={()=>setLimit(limit+20)}>Xem thêm · còn {matches.length-limit} tệp</button>}
+ </div>
+}
+
+function ProjectCoverage({files,index,flows,prefix,onProjectFile}){
+ const [expanded,expand]=useState(false)
+ if(!files||!onProjectFile)return null
+ return <details className="project-coverage" onToggle={event=>expand(event.currentTarget.open)}>
+   <summary>Phạm vi đọc · {files.length} tệp</summary>
+   {expanded&&<CoverageFiles {...{files,index,flows,prefix,onProjectFile}}/>}
+ </details>
+}
+
+const scanStates={
+ ready:'Có sơ đồ',partial:'Đọc được một phần',empty:'Nhận diện được · chưa có sơ đồ',
+ unsupported:'Chưa có bộ đọc',blocked:'Thiếu công cụ hoặc bộ đọc báo lỗi'
+}
+function FrameworkReport({diagnostics,error,onProjectFile,expanded}){
+ if(!diagnostics&&!error)return null
+ const frameworks=diagnostics?.frameworks||[],notes=diagnostics?.notes||[]
+ const names=frameworks.slice(0,3).map(row=>row.label).join(', ')
+ const evidenceLink=file=>onProjectFile&&!file.startsWith('@repo/')?<button type="button" onClick={()=>onProjectFile(file)}><code>{file}</code></button>:<code>{file.replace(/^@repo\//,'')}</code>
+ return <details className="framework-report" open={expanded||undefined}>
+   <summary>Framework{names?' · '+names:''}{frameworks.length>3?' +'+(frameworks.length-3):''}
+     {frameworks.some(row=>row.status!=='ready')?' · Có phần chưa đọc':''}</summary>
+   <div className="framework-report-content">
+     {error&&<p role="status">{typeof error==='string'?error:'Mất kết nối bộ đọc. CodeBranch sẽ thử lại.'}</p>}
+     {!frameworks.length&&!error&&<p>Chưa nhận diện framework từ mã hoặc tệp khai báo. Hãy kiểm tra đã mở thư mục gốc chứa mã nguồn. Bạn vẫn có thể xem bản đồ tệp và chỉ mục hàm.</p>}
+     {frameworks.map(row=><section key={row.id} className="framework-report-row" data-status={row.status}>
+       <strong>{row.label}</strong> <span>{scanStates[row.status]}{row.count>0?' · '+row.count+' mục':''}</span>
+       {row.message&&<p>{row.message}</p>}
+       <details><summary>Tệp làm căn cứ · {row.evidenceCount}</summary>
+         <ul>{row.files.map(file=><li key={file}>{evidenceLink(file)}</li>)}</ul>
+         {row.evidenceCount>row.files.length&&<small>Hiện {row.files.length} tệp đầu.</small>}
+       </details>
+     </section>)}
+     {notes.map((note,i)=><p key={note.file||i}>{note.message} {note.file&&evidenceLink(note.file)}</p>)}
+   </div>
+ </details>
+}
+
+export function UnifiedMap({projectId,projectName='Dự án',projectFiles,index,onProjectMap,onProjectFile,items,liveActivity=[],focus,prefix,go,children,businessStep,onBusinessStep,archived,followingLive,onFollowLive,onBusinessZoomReset,onFlowShown,recordedDiagram,recordedRunId,runtimeFlow,onRuntimeFlow}){
  const [data,update]=useState(()=>flowCache.get(projectId)||null)
  const [sequence,setSequence]=useState(()=>savedViews.get(projectId)??false)
  const chooseView=value=>{savedViews.set(projectId,value);setSequence(value)}
@@ -399,7 +507,10 @@ export function UnifiedMap({projectId,projectName='Dự án',index,onProjectMap,
          flowCache.set(projectId,r)
          rememberFlows(projectId,r.flows)
          update(r)
-       }else if(r.error&&!flowCache.has(projectId))update(r)
+       }else if(r.error){
+         cursor=undefined
+         update(data=>({...data,error:r.error}))
+       }
      }catch{if(active&&!flowCache.has(projectId))update({error:true})}
      if(active)timer=setTimeout(scan,cursor?3500:14000)
    }
@@ -413,6 +524,8 @@ export function UnifiedMap({projectId,projectName='Dự án',index,onProjectMap,
  const writes=projectWrites(liveActivity)
  const writePanel=<ProjectWrites writes={writes} prefix={prefix} go={go}/>
  const latest=data?.flows||[]
+ const coverage=<ProjectCoverage files={projectFiles} flows={latest} {...{index,prefix,onProjectFile}}/>
+ const frameworkInfo=<FrameworkReport diagnostics={data?.diagnostics} error={data?.error} expanded={!latest.length} onProjectFile={onProjectFile}/>
  // Show the AI map while a turn runs, even before its first edit, and after it edited files.
  const anchor=focus?.task?focus:items[0]
  const scoped=anchor?.task?taskItems(items,anchor):items
@@ -440,8 +553,8 @@ export function UnifiedMap({projectId,projectName='Dự án',index,onProjectMap,
    <ChangeMap key={JSON.stringify([anchor?.run,anchor?.task])} projectId={projectId} flows={flows} items={scoped} index={index} prefix={prefix} writes={turnWrites} go={go} screenName={title} onScreen={()=>{}}/>
  </div>
  if(!flows.length&&!recordedDiagram)return <div className="bm-fallback">{choice==='@map'&&<button type="button" className="map-home" onClick={showChanges}><Sparkles size={15}/>AI sửa gì</button>}{writePanel}
-   {data.error&&<p role="status">Đang thử đọc lại sơ đồ nghiệp vụ.</p>}
-   <ProjectSource index={index} prefix={prefix} go={go} onProjectMap={onProjectMap}/>
+   {frameworkInfo}
+   {coverage}<ProjectSource index={index} prefix={prefix} go={go} onProjectMap={onProjectMap}/>
    {!!items.length&&<details><summary>Hoạt động AI của lượt</summary>{children}</details>}
  </div>
  const followed=followingLive?latestLiveWrite(items):focus
@@ -494,10 +607,14 @@ export function UnifiedMap({projectId,projectName='Dự án',index,onProjectMap,
    ['Trang giáo viên',normalRoutes.filter(flow=>flow.route.startsWith('/teacher-'))],
    ['Trang ứng dụng',appRoutes.filter(flow=>!groupedRoutes.has(flow))],
    ...routeFamilies.map(([segment,options])=>['Trang /'+segment,options]),
-   ['Luồng HTTP',flows.filter(flow=>!flow.route&&!flow.javafx&&!flow.bridge&&flow.verb&&flow.endpoint)],
-   ['Thành phần',flows.filter(flow=>!flow.route&&!flow.javafx&&!flow.bridge&&!(flow.verb&&flow.endpoint))],
+   ['Tác vụ định kỳ Spring',flows.filter(flow=>flow.backend?.trigger==='scheduled')],
+   ['API Spring · chưa nối giao diện',flows.filter(flow=>flow.springOnly&&!flow.backend?.trigger)],
+   ['API FastAPI · chưa nối giao diện',flows.filter(flow=>flow.backendOnly&&flow.framework==='fastapi')],
+   ['Luồng HTTP',flows.filter(flow=>!flow.springOnly&&!flow.backendOnly&&!flow.route&&!flow.javafx&&!flow.bridge&&flow.verb&&flow.endpoint)],
+   ['Thành phần',flows.filter(flow=>!flow.route&&!flow.javafx&&!flow.bridge&&flow.ui5?.route!=='@rootView'&&!(flow.verb&&flow.endpoint))],
    ['Cầu JavaScript → Python',flows.filter(flow=>!flow.route&&flow.bridge)],
-   ['Trang xem thử',routeFlows.filter(isPreview)]
+   ['Trang xem thử',routeFlows.filter(isPreview)],
+   ['Khung ứng dụng OpenUI5',flows.filter(flow=>flow.ui5?.route==='@rootView')]
  ]
  const mapGroups=[...codeGroups.filter(([,options])=>options.length),
    ...[...screens].map(([file,actions])=>[screenNames.get(file).replace(/^./,letter=>letter.toUpperCase())+
@@ -564,6 +681,7 @@ export function UnifiedMap({projectId,projectName='Dự án',index,onProjectMap,
    screenName={flow=>{const name=flowOptionLabel(flow);return flow.javafx?title(flow):name.includes(' — ')?name.split(' — ').at(-1):name}} onScreen={flow=>choose(flowKey(flow))}/>:
  f?<Diagram key={flowKey(f)} f={f} hits={hits} sequence={sequence} step={atStep===i?businessStep:null} onStep={onBusinessStep} projectId={projectId} newFiles={data?.newFiles}
    before={firstSeen.get(projectId)?.get(flowKey(f))} onSeen={()=>{firstSeen.get(projectId)?.set(flowKey(f),f);redraw(n=>n+1)}}/>:<>
+   {!archived&&<>{frameworkInfo}{coverage}</>}
    <section className={'flow-choices'+(listed?'':' map-search')} aria-label="Sơ đồ từ mã hiện tại">
      <p>{candidates.length>1&&choice!=='@map'?'Nhiều luồng khớp với thao tác. Chọn luồng để xem.':
        followingLive&&!writes.length&&!followed?'Chọn một chức năng để mở sơ đồ. Chưa ghi nhận AI sửa tệp gần đây.':'Chọn một chức năng để mở sơ đồ.'}</p>

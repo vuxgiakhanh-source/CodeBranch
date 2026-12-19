@@ -40,18 +40,21 @@ export function backendCall(flow,key){
  if(match){
    const group=flow.sourceGroups?.[Number(match[1])],row=group?.rows[Number(match[2])]
    if(!row?.http?.backend?.calls)return null
-   return {source,item,backend:row.http.backend,verb:row.http.verb,endpoint:row.http.endpoint,
-     screen:{name:group.component,file:group.file,ref:row.ref},client:{name:row.label.split('.').at(-1),file:row.http.file,ref:row.target||row.http},api:row.http}
+   return {source,item,backend:row.http.backend,verb:row.http.verb,endpoint:row.http.spring?.endpoint||row.http.endpoint,
+     screen:{name:group.component,file:group.ui5?flow.file:group.file,ref:group.ui5?flow.ui5?.screen:row.ref},
+     controller:group.ui5&&row.http.spring?row.ref:null,
+     client:{name:row.label.split('.').at(-1).replace(/\(\)$/,''),file:row.http.transport?.[0].file||row.http.file,ref:row.http.transport?.[0]||row.target||row.http},api:row.http}
  }
  if(!['api','http'].includes(source)||flow.bridge||flow.javafx||!flow.backend?.calls)return null
- return {source:'api',item,backend:flow.backend,verb:flow.verb,endpoint:flow.endpoint,
+ return {source:'api',item,backend:flow.backend,verb:flow.verb,endpoint:flow.endpoint,backendOnly:flow.springOnly||flow.backendOnly,
    screen:{name:flow.file.split('/').at(-1).replace(/\.\w+$/,''),file:flow.file,ref:flow.request},client:{name:flow.fn,file:flow.api.file,ref:flow.signature||flow.api},api:flow.api}
 }
 
 // service.py or router.py alone says little, so keep the folder.
 export const shortFile=path=>{
  const parts=path.split('/')
- return /^(service|repository|router|routes|schemas|models|utils|views|index|page|__init__)\.\w+$/.test(parts.at(-1))?parts.slice(-2).join('/'):parts.at(-1)
+ const label=/^(service|repository|router|routes|schemas|models|utils|views|index|page|__init__)\.\w+$/.test(parts.at(-1))?parts.slice(-2).join('/'):parts.at(-1)
+ return parts[0]==='@repo'?parts[1]+'/'+label:label
 }
 
 export const isRead=ops=>ops.every(op=>op==='Đọc')
@@ -64,6 +67,8 @@ export function backendOutline(call){
    hint:[(owner?owner+'.':'')+name+'()',detail,target.file].filter(Boolean).join(' · '),files:[target.file]})
  const of=kind=>backend.calls.filter(entry=>entry.kind===kind).sort((a,b)=>a.depth-b.depth).map(step)
  const services=of('service'),rules=of('rule'),queries=of('data')
+ const notes=(entries,kind)=>entries.map((entry,i)=>({id:id(kind+'-'+i),label:entry.label||entry.reason,
+   detail:entry.detail||entry.code,prose:true,files:[(entry.ref||entry).file]}))
  const tables=backend.tables.map(table=>({id:id('table-'+table.name),label:table.name,table:true,write:!isRead(table.ops),prose:true,
    detail:table.ops.join(' · ')+(table.detail?' · '+table.detail:''),
    hint:[table.name,table.ops.join(', '),table.detail].filter(Boolean).join(' · '),
@@ -72,14 +77,17 @@ export function backendOutline(call){
    files:[...new Set(leaves.flatMap(leaf=>leaf.files||[]))]}]:[]
  return {
    left:[
-     ...topic('screen','Nơi gọi',[
+     ...(!call.backendOnly?topic('screen','Nơi gọi',[
        {id:id('screen'),label:screen.name,detail:'Màn hình',prose:true,files:[screen.file],hint:screen.file},
-       {id:id('client'),label:client.name+'()',detail:client.file.split('/').at(-1),prose:true,files:[client.file],hint:client.file}],'Từ giao diện'),
+       {id:id('client'),label:client.name+'()',detail:client.file.split('/').at(-1),prose:true,files:[client.file],hint:client.file}],'Từ giao diện'):[]),
      ...topic('guard','Kiểm tra trước',backend.guards.map(step),'Người gọi và quyền'),
-     ...topic('rule','Tính toán và quy tắc',rules,rules.length+' hàm')],
+     ...topic('rule','Tính toán và quy tắc',rules,rules.length+' hàm'),
+     ...topic('rule','Ngoại lệ trong mã',notes(backend.exceptions||[],'exception')),
+     ...topic('rule','Chưa nối được',notes(backend.unresolved?.filter(entry=>entry.reason)||[],'unresolved'))],
    right:[
      ...topic('service','Xử lý chính',services,services.length+' bước'),
-     ...(tables.length?topic('table','Dữ liệu',tables,tables.length+' bảng'):topic('query','Truy vấn',queries,queries.length+' hàm'))]
+     ...(!tables.length||backend.framework==='Spring'?topic('query','Repository và truy vấn',queries,queries.length+' hàm'):[]),
+     ...topic('table','Dữ liệu',tables,tables.length+' bảng')]
  }
 }
 
@@ -89,7 +97,7 @@ export function backendGaps(call){
  return [
    !backend.calls.length&&'Chưa nối được phần xử lý phía sau hàm nhận yêu cầu.',
    backend.calls.length>0&&!backend.tables.length&&'Chưa thấy bảng dữ liệu nào trong các hàm đã nối.',
-   backend.tables.length>0&&!['GET','HEAD','OPTIONS'].includes(verb)&&backend.tables.every(table=>isRead(table.ops))&&'Chưa xác định được chỗ ghi dữ liệu.',
+   backend.tables.length>0&&!['GET','HEAD','OPTIONS','@Scheduled'].includes(verb)&&backend.tables.every(table=>isRead(table.ops))&&'Chưa xác định được chỗ ghi dữ liệu.',
    backend.unresolved?.length>0&&'Còn '+backend.unresolved.length+' lời gọi chưa nối được.',
    backend.truncated&&'Luồng dài, chỉ hiện '+backend.calls.length+' hàm đầu.'
  ].filter(Boolean)
@@ -97,22 +105,31 @@ export function backendGaps(call){
 
 // From the handler down to the selected function or table.
 export function backendRoute(call){
- const {backend,item,screen,client}=call
- const route=[{label:'Giao diện',file:screen.file,ref:screen.ref},
-   {label:'Dịch vụ HTTP',file:client.file,relation:'gọi hàm',ref:client.ref,caller:screen.ref},
-   {label:'Handler FastAPI',file:backend.handler.file,detail:call.endpoint,relation:'gửi HTTP',
+ const {backend,item,screen,client,controller}=call
+ const spring=backend.framework==='Spring'
+ const route=[...(!call.backendOnly?[{label:'Giao diện',file:screen.file,ref:screen.ref},
+   ...(controller?[{label:'Controller OpenUI5',file:controller.file,ref:controller,relation:'xử lý sự kiện hoặc tuyến'}]:[]),
+   ...(call.api.querySteps?call.api.querySteps.map(ref=>({label:ref.label,file:ref.file,ref,relation:'tham chiếu từ mã'})):
+     [{label:'Dịch vụ HTTP',file:client.file,relation:'gọi hàm',ref:client.ref,caller:controller||screen.ref}])]:[]),
+   {label:backend.trigger==='scheduled'?'Tác vụ định kỳ Spring':spring?'Controller Spring':'Handler FastAPI',file:backend.handler.file,detail:call.endpoint,relation:backend.trigger==='scheduled'?'kích hoạt theo cấu hình':'gửi HTTP',
      ref:backend.handler,caller:call.api,endpoint:call.verb+' '+call.endpoint}]
+ if(spring&&!item)return route
  const guard=backend.guards.find(entry=>entry.key===item)
  if(guard)return [...route,{label:'Kiểm tra trước',file:guard.target.file,relation:guard.name+'()',ref:guard.target,caller:guard.call}]
  if(item==='screen')return route.slice(0,1)
- if(item==='client')return route.slice(0,2)
- const table=item?backend.tables.find(entry=>'table-'+entry.name===item):backend.tables[0]
+ if(item==='client')return route.slice(0,-1)
+ const [id,via]=item.split('@')
+ const table=item?backend.tables.find(entry=>'table-'+entry.name===id):backend.tables[0]
  const byKey=new Map(backend.calls.map(entry=>[entry.key,entry]))
  const first=backend.calls.find(entry=>entry.kind==='service')
  const chain=[]
- for(let entry=byKey.get(table?table.calls[0]:item||first?.key);entry;entry=byKey.get(entry.parent))chain.unshift(entry)
+ const issue=/^exception-(\d+)$/.exec(item)
+ const fallback=issue?backend.exceptions?.[Number(issue[1])]?.parent:first?.key
+ for(let entry=byKey.get(table?(via||table.calls[0]):issue?fallback:item.replace(/-query$/,'')||fallback);entry;entry=byKey.get(entry.parent))chain.unshift(entry)
  route.push(...chain.map(entry=>({label:{service:'Xử lý',data:'Truy vấn',rule:'Tính toán'}[entry.kind],
    file:entry.target.file,relation:entry.name+'()',ref:entry.target,caller:entry.call})))
+ const query=chain.at(-1)
+ if(spring&&query?.kind==='data')route.push({label:'Truy vấn',file:query.target.file,relation:query.detail,ref:query.evidence?.[0]||query.target})
  if(table&&chain.length)route.push({label:'Bảng '+table.name,file:table.target.file,relation:table.ops.join(', '),
    ref:table.target,caller:chain.at(-1).target})
  return route
@@ -120,13 +137,19 @@ export function backendRoute(call){
 
 export function backendLocations(call){
  const {backend,item,api}=call
- if(!item)return [call.screen.ref,api,backend.handler,backend.decorator]
+ if(!item)return [call.screen.ref,...(api.querySteps||[]),api,api.contract,backend.handler,backend.decorator]
  if(item==='screen')return [call.screen.ref]
  if(item==='client')return [call.client.ref,api]
- const table=backend.tables.find(entry=>'table-'+entry.name===item)
- if(table)return [...table.uses,table.target]
- const entry=[...backend.calls,...backend.guards].find(value=>value.key===item)
- return entry?[entry.target,entry.call]:[]
+ const [id]=item.split('@')
+ const table=backend.tables.find(entry=>'table-'+entry.name===id)
+ if(table)return [...table.uses,table.target,table.ddl].filter(Boolean)
+ const note=/^(exception|unresolved|runtime)-(\d+)$/.exec(item)
+ if(note){
+   const entry=backend[note[1]==='exception'?'exceptions':note[1]]?.[Number(note[2])]
+   return entry?[entry.ref||entry,entry.handler,entry.declaration].filter(Boolean):[]
+ }
+ const entry=[...backend.calls,...backend.guards].find(value=>value.key===item.replace(/-query$/,''))
+ return entry?[entry.target,entry.call,...entry.evidence||[]]:[]
 }
 
 export function latestLiveWrite(items,now=Date.now()){
@@ -380,7 +403,7 @@ export function pageOutline(flow){
      seen.add(owner)
      for(const {row,group,id} of rowsOf(owner)){
        if(row.http){
-         const key=row.http.verb+' '+row.http.endpoint
+         const key=row.http.verb+' '+(row.http.spring?.endpoint||row.http.endpoint)
          if(!api.has(key))api.set(key,{id:id+'-http',label:row.label.split('.').at(-1)+'()',detail:key,hint:key+(row.http.backend?' · '+row.http.backend.name+'()':''),file:row.http.file,deep:!!row.http.backend?.calls?.length,files:[row.http.file,...(row.http.backend?.files||[])]})
        }
        const name=group.caption||(/^[\w$]+\(\)$/.test(group.label)?group.label:null)

@@ -17,7 +17,7 @@
 
 ## Bàn giao gần nhất
 
-15/12/2026 xem Thanh zoom và nhóm điều khiển cuối CONTEXTS.md. Giữ zoom chỉ tác động vùng sơ đồ, đồng bộ thanh trượt và nút. Điều khiển lượt đặt trong Tùy chọn. Build sau sửa page-map.jsx hoặc studio.css.
+19/12/2026 xem mục TanStack Start và mục chốt thay đổi cuối CONTEXTS.md. Đã xác minh `/bills` đến Spring và bốn bảng trên bản nguồn. Còn truy vết `Visit.getId()` kế thừa, bằng chứng chạy thật và kiểm tra bản đóng gói. Build, 81 test JS và 47 test Python đạt.
 
 ## Làm việc với người dùng
 

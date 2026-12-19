@@ -365,6 +365,7 @@ function displayLayer(){
  if(!dock.hidden)showDockTab(q('#codex-chat').hidden?(dockTab===1?0:dockTab):1)
  const focus=selectionPath&&layerFocus?{...layerFocus,file:selectionPath}:layerFocus
  paintOverview(layerHost.hidden?null:{items,layer,index,projectId:project.key,projectName:project.root.split(/[\\/]/).at(-1),prefix:project.prefix,focus,go:chooseLayer,onSelect:selectStep,onProjectMap:()=>goHome(),onBusinessZoomReset:()=>setDetailZoom(1),
+   projectFiles:project.files,onProjectFile:path=>revealFile(path),
    onFlowShown:step=>{shownFlow=step&&{project:project.key,step};paintHeading()},
    liveActivity:archived?[]:[...stream.events,...stream.changes],
    followingLive:tracking&&!archived&&!runtime,

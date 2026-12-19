@@ -63,9 +63,9 @@ def read_fastapi_modules(root, files, sources=None):
             tree = ast.parse(source, filename=file)
         except (OSError, UnicodeError, SyntaxError, ValueError):
             continue
-        imports = [node for node in tree.body if isinstance(node, ast.ImportFrom) and node.level == 0]
+        imports = [node for node in tree.body if isinstance(node, ast.ImportFrom)]
         constructors = {alias.asname or alias.name: alias.name
-                        for node in imports if node.module == 'fastapi'
+                        for node in imports if node.level == 0 and node.module == 'fastapi'
                         for alias in node.names if alias.name in ('FastAPI','APIRouter')}
         bindings = {}
         for node in tree.body:
@@ -97,7 +97,7 @@ def configured_prefix(root, files, imports, expression, sources=None):
     if not isinstance(expression, ast.Attribute) or not isinstance(expression.value, ast.Name):
         return None
     refs = [(node.module, alias.name) for node in imports for alias in node.names
-            if (alias.asname or alias.name) == expression.value.id and node.module]
+            if (alias.asname or alias.name) == expression.value.id and node.module and node.level == 0]
     if len(refs) != 1:
         return None
     module, symbol = refs[0]
@@ -144,13 +144,27 @@ def registered_routers(root, files, modules, names, sources=None):
         imported = defaultdict(list)
         imported_modules = defaultdict(list)
         for node in imports:
-            matches = names.get(node.module, [])
+            if node.level:
+                parts = Path(file).parent.parts
+                up = node.level - 1
+                if len(parts) < up:
+                    continue
+                base = (*parts[:len(parts)-up], *(node.module or '').split('.'))
+                package = '/'.join(part for part in base if part)
+
+                def exact_modules(path):
+                    return [candidate for candidate in (path+'.py', path+'/__init__.py') if candidate in modules]
+
+                matches = exact_modules(package)
+            else:
+                matches = names.get(node.module, [])
             for alias in node.names:
                 symbol = alias.asname or alias.name
                 evidence = source_ref(file, source, node)
                 if len(matches) == 1:
                     imported[symbol].append((matches[0], alias.name, evidence))
-                module_matches = names.get(f'{node.module}.{alias.name}', [])
+                module_matches = (exact_modules('/'.join(part for part in (package, alias.name) if part))
+                                  if node.level else names.get(f'{node.module}.{alias.name}', []))
                 if len(module_matches) == 1:
                     imported_modules[symbol].append((module_matches[0], evidence))
         for node in tree.body:
@@ -202,10 +216,10 @@ def route_shape(verb, endpoint):
     return verb, re.sub(r'\{[^}]*\}', '{}', endpoint or '')
 
 
-def attach_fastapi_routes(root, python_files, flows, sources=None):
+def attach_fastapi_routes(root, python_files, flows, sources=None, include_standalone=False):
     targets = {route_shape(flow.get('verb'), flow.get('endpoint')) for flow in flows if flow.get('api')}
-    if not targets:
-        return
+    if not targets and not include_standalone:
+        return []
     modules, names = read_fastapi_modules(root.resolve(), python_files, sources)
     registrations = registered_routers(root, python_files, modules, names, sources)
     candidates = defaultdict(list)
@@ -227,8 +241,9 @@ def attach_fastapi_routes(root, python_files, flows, sources=None):
                     continue
                 _, prefix, declaration = entry
                 for mount, registration, imported, defaults in registrations.get((file,router.id), ()):
-                    key = route_shape(decorator.func.attr.upper(), mount + prefix + segment.value)
-                    if key in targets:
+                    verb, endpoint = decorator.func.attr.upper(), mount + prefix + segment.value
+                    key = route_shape(verb, endpoint)
+                    if key in targets or include_standalone:
                         candidates[key].append(dict(
                             handler=source_ref(file, source, handler),
                             parameters=handler_parameters(file, source, handler.args),
@@ -238,17 +253,40 @@ def attach_fastapi_routes(root, python_files, flows, sources=None):
                             imported=imported,
                             prefixDefaults=list(defaults),
                             name=handler.name,
-                            checksum=checksum))
+                            checksum=checksum, endpoint=endpoint))
+    linked = set()
     for flow in flows:
         if not flow.get('api'):
             continue
-        matches = candidates[route_shape(flow.get('verb'), flow.get('endpoint'))]
+        key = route_shape(flow.get('verb'), flow.get('endpoint'))
+        matches = candidates[key]
         if len(matches) == 1:
             target = matches[0]
-            flow['backend'] = {key:value for key,value in target.items() if key != 'checksum'}
+            flow['backend'] = {k:v for k,v in target.items() if k not in {'checksum', 'endpoint'}}
             flow.setdefault('hashes',{})[target['handler']['file']] = target['checksum']
+            linked.add(key)
         elif len(matches) > 1:
             flow['backendAmbiguous'] = True
+    unlinked = []
+    if include_standalone:
+        for (verb, shape), matches in candidates.items():
+            if (verb, shape) in linked:
+                continue
+            seen = set()
+            for target in matches:
+                handler, endpoint = target['handler'], target['endpoint']
+                key = handler['file'], handler['line'], endpoint
+                if key in seen:
+                    continue
+                seen.add(key)
+                backend = {k:v for k,v in target.items() if k not in {'checksum', 'endpoint'}}
+                backend.update(calls=[], guards=[], tables=[], files=[handler['file']])
+                unlinked.append(dict(file=handler['file'], fn=target['name'], title=f'{verb} {endpoint}',
+                    start=handler, api=target['decorator'], verb=verb, endpoint=endpoint,
+                    backend=backend, backendOnly=True, framework='fastapi', backendAmbiguous=len(matches)>1,
+                    parts=[], edges=[], mocks=[], rev='', changed=False,
+                    hashes={handler['file']:target['checksum']}))
+    return unlinked
 
 
 def attach_dashboard_architecture(root, names, flow, check_route):

@@ -126,12 +126,12 @@ def linked_worktrees(detected):
     return linked
 
 
-def overview(root):
+def overview(root, use_git=True):
     def git(*args):
         return subprocess.check_output(['git','--no-optional-locks','-c','core.fsmonitor=false',
             '-C',str(root),*args],stderr=subprocess.DEVNULL,timeout=6,
             creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0)).decode('utf8','replace')
-    if not (root/'.git').exists() and not any((p/'.git').exists() for p in root.parents):
+    if not use_git or not (root/'.git').exists() and not any((p/'.git').exists() for p in root.parents):
         files = []
         skip = {'node_modules','__pycache__','venv','build','target','vendor','coverage','upstream'}
         for base,dirs,names in os.walk(root):
