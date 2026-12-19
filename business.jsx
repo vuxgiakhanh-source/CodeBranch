@@ -26,7 +26,7 @@ export function flowStep(f){
  const backend=f.backend
  const locations=[f.start,f.request,f.signature,f.api,backend?.handler,
    ...(f.parts||[]).flatMap(part=>[part.usage,part.source]),
-   ...(f.sourceGroups||[]).flatMap(group=>group.rows.flatMap(row=>[row.ref,row.target,row.http,row.http?.backend?.handler]))
+   ...(f.sourceGroups||[]).flatMap(group=>group.rows.flatMap(row=>[row.ref,row.target,...(row.related||[]),row.http,row.http?.backend?.handler]))
  ].filter(ref=>ref?.file&&ref.line)
  const files=[...new Set([f.file,...locations.map(ref=>ref.file),...(f.parts||[]).map(part=>part.target)].filter(Boolean))]
  return {
@@ -140,31 +140,39 @@ export function Diagram({f,hits,sequence,sequenceLayout,step:given,onStep,initia
    refs['part'+i]=[part.usage,part.source,part.routeBinding,part.routeLookup]
    for(const field of part.fields)refs['part'+i+'-'+field.key]=[field.where,part.usage]
  })
+ const sourceRow=key=>{
+   const match=/^source-(\d+)-(\d+)(-handler-(\d+)-(\d+))?(-http|-callback-(\d+))?$/.exec(key)
+   const row=match&&f.sourceGroups?.[Number(match[4]??match[1])]?.rows[Number(match[5]??match[2])]
+   return {row,network:match?.[6]==='-http',callback:match?.[7]}
+ }
  const locationsFor=key=>{
    const inside=key.startsWith('be|')&&backendCall(f,key)
    if(inside)return backendLocations(inside).filter(Boolean)
-   const match=/^source-(\d+)-(\d+)(-http)?$/.exec(key)
-   const row=match&&f.sourceGroups?.[Number(match[1])]?.rows[Number(match[2])]
-   if(row?.http?.querySteps&&match[3]){
+   const {row,network,callback}=sourceRow(key)
+   if(row&&callback!==undefined){
+     const clicked=row.related?.[Number(callback)]
+     return [clicked,row.ref,...(row.related||[]).filter(ref=>ref!==clicked),row.target].filter(Boolean)
+   }
+   if(row?.http?.querySteps&&network){
      const {http}=row
      return [row.ref,row.target,...http.querySteps,http.contract,http.spring?.decorator,
        ...(http.spring?.refs||[]),http.spring?.handler].filter(Boolean)
    }
-   if(row?.http?.transport&&match[3]){
+   if(row?.http?.transport&&network){
      const {http}=row,spring=http.spring
      return [row.ref,...http.transport,spring?.decorator,...(spring?.refs||[]),spring?.handler].filter(Boolean)
    }
-   if(row)return (match[3]?[row.ref,row.target,row.http,row.http?.backend?.handler,row.http?.backend?.decorator,
+   if(row)return (network?[row.ref,row.target,row.http,row.http?.backend?.handler,row.http?.backend?.decorator,
      ...(row.http?.backend?.prefixDefaults||[])]:
      [row.ref,...(row.related||[]),row.target]).filter(Boolean)
    return (refs[key]||[]).filter(Boolean)
  }
  // Say what each code block is, so several blocks side by side do not look alike.
  const roleOf=ref=>{
-   const picked=/^source-(\d+)-(\d+)/.exec(pick)
-   const row=picked&&f.sourceGroups?.[Number(picked[1])]?.rows[Number(picked[2])]
+   const {row}=sourceRow(pick)
    const http=row?.http?.backend||backend
-   return [[row?.ref,'Nơi gọi','call'],[row?.target,'Hàm được gọi','fn'],[row?.http,'Gửi HTTP','http'],
+   return [[row?.ref,row?.binding?'Nơi gắn callback':'Nơi gọi','call'],[row?.target,row?.binding?'Hàm được truyền':'Hàm được gọi','fn'],[row?.http,'Gửi HTTP','http'],
+     ...(row?.related||[]).map(ref=>[ref,ref.label,'call']),
      [row?.http?.transport?.[0],'Hàm gửi yêu cầu','http'],[row?.http?.transport?.[1],'Lệnh fetch','http'],
      [row?.http?.spring?.handler,'Hàm Spring Java','server'],[row?.http?.spring?.decorator,'Khai báo tuyến Spring','server'],
      [f.request,'Nơi gọi','call'],[f.signature,f.javafx?'Controller':'Hàm được gọi','fn'],[f.api,'Gửi HTTP','http'],
@@ -663,6 +671,9 @@ export function UnifiedMap({projectId,projectName='Dự án',projectFiles,index,
  const mapGroups=[...codeGroups.filter(([,options])=>options.length),
    ...[...screens].map(([file,actions])=>[screenNames.get(file).replace(/^./,letter=>letter.toUpperCase())+
      (screenCounts.get(screenNames.get(file))>1?' · '+file.split('/src/')[0].split('/').at(-1):''),actions])]
+ const pickerGroups=normalRoutes.length?codeGroups.map(([label,options])=>[label,options.filter(flow=>
+   flowKey(flow)===choice||flow.backend?.trigger==='scheduled'||!(flow.backendOnly||flow.springOnly)
+ )]):codeGroups
  const searching=!!flowQuery.trim()
  const listed=searching||candidates.length>1&&choice!=='@map'
  return <div className="bm-shell unified-map">
@@ -677,7 +688,7 @@ export function UnifiedMap({projectId,projectName='Dự án',projectFiles,index,
  {!recordedDiagram&&<option value="@changes">Chọn một sơ đồ chức năng…</option>}
  {!recordedDiagram&&<option value="@map">Toàn dự án</option>}
  {!recordedDiagram&&(!followingLive||choice==='@map')&&<option value="@live">Tự theo dõi AI đang sửa</option>}
- {codeGroups.filter(([,options])=>options.length).map(([label,options])=>{
+ {pickerGroups.filter(([,options])=>options.length).map(([label,options])=>{
    const names=new Map()
    for(const flow of options){
      const name=flowOptionLabel(flow)

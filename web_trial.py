@@ -48,6 +48,74 @@ def configure_dev(context, origin):
     context.grant_permissions(['local-network-access'], origin=origin)
 
 
+def observe_web_run(page, origin, api, replay):
+    """Record browser events for one visit, without payloads or credentials."""
+    events, requests = [], {}
+    last_navigation = None
+    trace = dict(events=events, replay=bool(replay), limited=False)
+
+    def record(kind, **fields):
+        if len(events) >= 100:
+            trace['limited'] = True
+            return None
+        order = len(events) + 1
+        events.append(dict(kind=kind, order=order, **fields))
+        return order
+
+    def sent(request):
+        nonlocal last_navigation
+        resource = request.resource_type
+        if resource == 'document':
+            if request.frame != page.main_frame or not request.url.startswith(origin + '/'):
+                return
+        elif resource not in ('fetch', 'xhr'):
+            return
+        if not any(request.url.startswith(root + '/') for root in (origin, api) if root):
+            return
+        path = urlsplit(request.url).path[:240]
+        fields = {'resource': 'document'} if resource == 'document' else {}
+        if resource == 'document':
+            last_navigation = None
+        order = record('request', method=request.method, path=path, **fields)
+        if order is not None:
+            requests[request] = order
+
+    def finished(request, kind, **fields):
+        order = requests.get(request)
+        if order is not None:
+            record(kind, request=order, **fields)
+        if kind == 'failed':
+            requests.pop(request, None)
+
+    def branch(source, label):
+        frame = source['frame']
+        if frame == page.main_frame and frame.url.startswith(origin + '/') and isinstance(label, str):
+            if re.fullmatch(r'[A-Za-z][A-Za-z0-9_.-]{0,63}', label):
+                record('catch', label=label)
+
+    def navigated(frame):
+        nonlocal last_navigation
+        if frame != page.main_frame or not frame.url.startswith(origin + '/'):
+            last_navigation = None if frame == page.main_frame else last_navigation
+            return
+        path = urlsplit(frame.url).path[:240]
+        if path != last_navigation:
+            record('navigation', path=path)
+            last_navigation = path
+
+    page.on('framenavigated', navigated)
+    page.on('request', sent)
+    page.on('response', lambda res: finished(res.request, 'response', status=res.status))
+    page.on('requestfailed', lambda req: finished(req, 'failed'))
+    page.on('requestfinished', lambda req: requests.pop(req, None))
+    page.on('pageerror', lambda _: record('uncaught'))
+    page.expose_binding('__codebranchObserveCatch', branch)
+    page.add_init_script("""window.addEventListener('codebranch:catch', event => {
+        if (typeof event.detail === 'string') void window.__codebranchObserveCatch(event.detail).catch(() => {});
+    });""")
+    return trace
+
+
 def _visit(browser, origin, case, width, height, timeout, inferred=None, session=None, version=None, samples=None):
     path, click, expected = case
     result = dict(path=path, width=width, issues=[], limits=[], matched=False)
@@ -60,6 +128,7 @@ def _visit(browser, origin, case, width, height, timeout, inferred=None, session
                                   accept_downloads=False, locale='vi-VN', storage_state=session.state if session else None)
     try:
         page = context.new_page()
+        result['webTrace'] = observe_web_run(page, origin, session.api if session else '', samples and samples.replay)
         page.set_default_timeout(2200)
         cold_start=bool(samples and samples.replay and not samples.replacements)
         page.set_default_navigation_timeout(45000 if cold_start else 16500)

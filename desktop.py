@@ -211,7 +211,7 @@ class DesktopAPI:
                 added = []
             names = sorted(set(name for name in catalogue if analysis_file(name)))
             added = [name for name in added if analysis_file(name)]
-            stamp = hashlib.sha256(b'flows-v19\0'+b'\0'.join(os.fsencode(name) for name in names))
+            stamp = hashlib.sha256(b'flows-v27\0'+b'\0'.join(os.fsencode(name) for name in names))
             if has_git:
                 try:
                     stamp.update(git('rev-parse','HEAD'))

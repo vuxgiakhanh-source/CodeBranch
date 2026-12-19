@@ -405,6 +405,7 @@
 .seq-unhandled{margin:10px 0 0;color:#913a2e;font-size:12px}
 .seq-lanes{display:grid;grid-template-columns:repeat(var(--seq-columns,3),minmax(0,1fr));text-align:center;align-items:stretch}
 .seq-lanes>div{margin-inline:6%;display:grid;align-content:center;gap:3px;padding:8px;background:#c4e5ee;border:1px solid #607c87;border-radius:6px;font-size:14px}
+.source-sequence .seq-lanes strong{display:block;overflow-wrap:anywhere}
 .seq-lanes code{font-size:11px;overflow-wrap:anywhere;background:transparent;color:#526580}
 .seq-lanes strong{display:flex;align-items:center;justify-content:center;gap:6px;color:#203944}
 .seq-body{position:relative;padding-bottom:8px;isolation:isolate}

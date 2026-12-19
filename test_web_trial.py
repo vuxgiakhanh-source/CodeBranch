@@ -99,6 +99,68 @@ class WebTrial(unittest.TestCase):
         for row in rows[2:]:
             self.assertIn('Chữ đã có trước khi bấm', row['limits'])
 
+    @unittest.skipUnless(Path(r'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe').exists(), 'Edge')
+    def test_browser_trace_distinguishes_responses_and_exceptions(self):
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                if self.path.startswith('/api/'):
+                    self.send_response(503 if '/error?' in self.path else 200)
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/html')
+                self.end_headers()
+                self.wfile.write(b"""<p>Ready</p><script>
+                    const mode = location.pathname.slice(1);
+                    if (mode === 'uncaught') setTimeout(() => {throw new Error('private error')}, 10);
+                    if (['ok','error','caught'].includes(mode)) {
+                        (async () => {
+                            try {
+                                const response = await fetch('/api/' + (mode === 'ok' ? 'ok' : 'error') + '?token=private');
+                                if (mode === 'caught' && !response.ok) throw new Error('private error');
+                            } catch {
+                                window.dispatchEvent(new CustomEvent('codebranch:catch', {detail:'exam.refresh'}));
+                            }
+                        })();
+                    }
+                    </script>""")
+
+        with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                origin = f'http://127.0.0.1:{server.server_port}'
+                cases = [dict(path='/'+mode, click='', expected='Ready')
+                         for mode in ('ok', 'error', 'caught', 'uncaught')]
+                rows = web_trial.run_cases(origin, cases, automatic=False)['rows']
+            finally:
+                server.shutdown()
+        for row in rows:
+            events = row['webTrace']['events']
+            mode = row['path'][1:]
+            with self.subTest(mode=mode, width=row['width']):
+                self.assertFalse(row['webTrace']['replay'])
+                self.assertNotIn('private', str(events))
+                documents = [event for event in events if event.get('resource') == 'document']
+                self.assertEqual(documents, [dict(kind='request', order=1, method='GET', path=row['path'], resource='document')])
+                self.assertTrue(any(event['kind']=='navigation' and event['path']==row['path'] for event in events))
+                self.assertIn(dict(kind='response', order=2, request=1, status=200),events)
+                events = [event for event in events if event['kind']!='navigation'
+                          and event.get('resource')!='document' and event.get('request')!=1]
+                offset = events[0]['order'] - 1
+                events = [dict(event, order=event['order']-offset,
+                               **({'request':event['request']-offset} if 'request' in event else {})) for event in events]
+                if mode == 'uncaught':
+                    self.assertEqual(events, [dict(kind='uncaught', order=1)])
+                    continue
+                self.assertEqual(events[:2], [
+                    dict(kind='request', order=1, method='GET', path='/api/'+('ok' if mode=='ok' else 'error')),
+                    dict(kind='response', order=2, request=1, status=200 if mode=='ok' else 503),
+                ])
+                self.assertEqual(events[2:], [dict(kind='catch', order=3, label='exam.refresh')] if mode=='caught' else [])
+
     def test_local_only(self):
         for url in ('https://example.org', 'http://localhost:80', 'http://localhost:3123@other',
                     'http://localhost:3123/x?token=a', 'http://127.0.0.1:8080/../secret',
@@ -141,3 +203,8 @@ class WebTrial(unittest.TestCase):
         self.assertTrue(all(r.get('image') and r['matched'] for r in rows))
         self.assertEqual([r['issues'] for r in rows], [[], [], [], ['Tràn ngang']])
         self.assertTrue(rows[-1]['limits'])
+        for row in rows[2:]:
+            events = row['webTrace']['events']
+            request = next(e for e in events if e['kind']=='request' and e['path']=='/save')
+            self.assertEqual(request['method'], 'POST')
+            self.assertIn(dict(kind='failed', order=request['order']+1, request=request['order']), events)

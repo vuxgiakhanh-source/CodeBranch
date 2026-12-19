@@ -36,6 +36,18 @@ Với ES modules, nhập module CommonJS bằng default import và truyền impo
 
 Mỗi lần thu tối đa 500 lời gọi. Chỉ ghi đường dẫn trong dự án. Dữ liệu nằm trong SQLite tại %LOCALAPPDATA%/CodeBranch/history. Bộ ghi ẩn chuỗi, đối tượng và giá trị có tên khớp mẫu nhạy cảm. Số, boolean, ngày giờ Python, tên hàm, tên tham số và đường dẫn vẫn có thể chứa thông tin riêng tư. Không dùng dữ liệu thật nhạy cảm. Lượt bị buộc dừng có thể thiếu phần cuối. Không thể dựng giá trị thực thi của các lượt trước khi bật ghi.
 
+## Quan sát trang web trong lượt thử
+
+Mở **Thử website**, nhập địa chỉ trang trên máy chủ local và chọn **Chạy thử**. CodeBranch mở đường dẫn đã nhập trên Edge ở hai kích thước. Kết quả trong từng lượt hiện điều hướng trang chính, các yêu cầu fetch/XHR, phản hồi hoặc yêu cầu thất bại và ngoại lệ JavaScript chưa được bắt. Công cụ chỉ cho phép các phương thức đọc trong lượt quan sát và giữ kết quả trong màn hình hiện tại.
+
+Để xác nhận một nhánh đã bắt lỗi trong bản thử, ứng dụng có thể phát sự kiện ngay bên trong khối catch. Dùng nhãn cố định cho nhánh, tránh đưa thông báo lỗi, định danh người dùng hoặc dữ liệu từ phản hồi vào nhãn.
+
+```js
+window.dispatchEvent(new CustomEvent('codebranch:catch', { detail: 'exam.refresh' }))
+```
+
+Mã HTTP lỗi chỉ xác nhận phản hồi quan sát được. Muốn biết hàm nào thực sự chạy trong backend, cần ghi ở tiến trình backend và có định danh liên kết với yêu cầu tương ứng.
+
 ## Liên kết với một tác vụ AI
 
 Trong Luồng AI, chọn một thao tác thuộc tác vụ đã lưu. Mở **Ghi luồng thực thi** và đánh dấu **Liên kết với tác vụ AI**. Kiểm tra mã tác vụ trước khi sao chép lệnh. Tùy chọn này sinh tham số `--ai-run` trước `--` với mã lượt AI đầy đủ trong cùng dự án. Lệnh chạy chương trình thật và có thể thay đổi dữ liệu. Bỏ dấu chọn để ghi độc lập.

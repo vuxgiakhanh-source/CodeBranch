@@ -467,7 +467,7 @@ class Catalog {
             (route/'ExamRoom.tsx').write_text(
                 "import {ExamTable} from './ExamTable';"
                 "export function ExamRoom({title}: {title?: string}){"
-                "return <main>{formatTitle(title)}<ExamTable/></main>}"
+                "function enter(){loadAttempt()}; return <main>{formatTitle(title)}<ExamTable onEnter={enter} onReload={title}/></main>}"
                 "function formatTitle(title?: string){return title||'Exam room'}",
                 encoding='utf-8',
             )
@@ -496,14 +496,75 @@ class Catalog {
             self.assertEqual(flow['parts'][0]['props'], [])
             self.assertIn('title?: string', flow['parts'][0]['parameters']['code'])
             self.assertEqual([(call['callee'],call['args']) for call in flow['parts'][0]['calls']],
-                             [('formatTitle',['title'])])
+                             [('loadAttempt',[]),('formatTitle',['title'])])
             [group] = [group for group in flow['sourceGroups']
                        if group['component']=='ExamTable' and group['label']=='Callback của useEffect']
             [call] = group['rows']
             self.assertEqual(call['label'], 'listExams')
             self.assertEqual((call['http']['verb'],call['http']['endpoint']),('GET','/teacher/exams/drafts'))
+            [binding] = [g['rows'][0] for g in flow['sourceGroups'] if g['label']=='onEnter']
+            self.assertEqual(binding['label'], 'Gắn onEnter → enter()')
+            self.assertEqual(binding['ref']['code'], 'onEnter={enter}')
+            self.assertIn('function enter()', binding['target']['code'])
+            self.assertFalse(any(g['label']=='onReload' for g in flow['sourceGroups']))
             reexport = flows['/student-exams/[roomId]']['sourceGroups'][0]['rows'][0]
             self.assertEqual(reexport['target']['file'],'app/(student)/student-exams/ExamRoom.tsx')
+
+    def test_typescript_connects_callback_through_alias_and_reexport(self):
+        files = {
+            'package.json': '{"dependencies":{"next":"1","react":"1"}}',
+            'tsconfig.json': '{"compilerOptions":{"paths":{"@handlers/*":["./handlers/*"]},"moduleResolution":"Bundler","module":"ESNext"}}',
+            'app/exams/page.tsx': (
+                "import {start as enter} from '@handlers/index';\n"
+                "import * as attempts from '@handlers/reload';\n"
+                "import {Row} from './Row';\n"
+                "export default function Exams(){\n"
+                "  function local(){ renderLocal() }\n"
+                "  const unknown = Math.random() ? local : enter;\n"
+                "  return <Row onEnter={enter} onReload={attempts.reload} "
+                "onLocal={() => local()} onUnknown={unknown}/>\n"
+                "}"
+            ),
+            'app/exams/Row.tsx': (
+                "import {Button} from './Button'; "
+                "export function Row({onEnter,onReload}:any){return <Button onStart={onEnter} onReload={onReload}/>}"
+            ),
+            'app/exams/Button.tsx': (
+                "export function Button(props:any){"
+                "return <section><button onClick={()=>props.onStart()}/><button onClick={props.onReload}/></section>}"
+            ),
+            'handlers/index.ts': "export { submit as start } from './submit'",
+            'handlers/submit.ts': 'export function submit(){try{submitAttempt()}catch{reportError()}}',
+            'handlers/reload.ts': 'export const reload=()=>loadAttempts()',
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for name, contents in files.items():
+                file = Path(directory)/name
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text(contents, encoding='utf-8')
+            with patch.object(server, 'snapshot', {'project': {'key': 'test', 'root': directory}}):
+                result = desktop.DesktopAPI().business_flows('test')
+        flow = next(flow for flow in result['flows'] if flow.get('route')=='/exams')
+        groups = {group['label']:group for group in flow['sourceGroups']}
+        for prop, file, name in [('onEnter','handlers/submit.ts','submit'), ('onReload','handlers/reload.ts','reload')]:
+            row = groups[prop]['rows'][0]
+            self.assertEqual(row['label'], f'Gắn {prop} → {name}()')
+            self.assertEqual((row['target']['file'],row['target']['line']), (file,1))
+        enter = groups['onEnter']['rows'][0]['related']
+        self.assertEqual([(ref['file'],ref['label']) for ref in enter], [
+            ('app/exams/Row.tsx','Truyền callback qua thành phần'),
+            ('app/exams/Button.tsx','Lời gọi callback'),
+        ])
+        self.assertEqual(enter[-1]['code'], 'props.onStart()')
+        reload = groups['onReload']['rows'][0]['related']
+        self.assertEqual(reload[-1]['code'], 'onClick={props.onReload}')
+        self.assertEqual(groups['onLocal']['rows'][0]['target']['line'], 5)
+        self.assertNotIn('onUnknown',groups)
+        [handler] = [g for g in flow['sourceGroups']
+                     if g['file']=='handlers/submit.ts' and g.get('body')==groups['onEnter']['rows'][0]['target']['body']]
+        self.assertEqual([row['label'] for row in handler['rows'] if row['flow']['part']=='fail'], ['reportError'])
+        self.assertTrue(any(row['label']=='submitAttempt' for group in flow['sourceGroups'] for row in group['rows']))
+        self.assertTrue(any(row['label']=='loadAttempts' for group in flow['sourceGroups'] for row in group['rows']))
 
     def test_call_groups_split_success_error_and_finally(self):
         page = """import {load,save} from './service'
@@ -512,7 +573,7 @@ export function Items(){
     start()
     try {
       const items = await load()
-      if (alive) setItems(items)
+      if (alive) { if (valid) setItems(items) }
     } catch { setFailed(true) } finally { done() }
     later()
   }
@@ -543,13 +604,54 @@ export function Items(){
         self.assertEqual(parts['refresh()'], [('start',None),('load','before'),('setItems','ok'),
                                               ('setFailed','fail'),('done','finally'),('later',None)])
         [refresh] = [group for group in flow['sourceGroups'] if group['label']=='refresh()']
-        self.assertEqual(refresh['rows'][2]['context'], 'nếu alive')
-        self.assertEqual(parts['wrapped()'], [('setItems','ok'),('load','before'),
+        self.assertEqual(refresh['rows'][2]['context'], 'nếu alive · nếu valid')
+        self.assertEqual(parts['wrapped()'], [('load','before'),('setItems','ok'),
                                               ('Khối catch không gọi hàm nào','fail')])
         self.assertEqual(parts['chain()'], [('save','before'),('setItems','ok'),('setFailed','fail')])
         self.assertEqual(parts['pair()'], [('save','before'),('setItems','ok'),
                                            ('Hàm xử lý lỗi không gọi hàm nào','fail')])
-        self.assertEqual(parts['bare()'], [('setItems',None),('load',None)])
+        self.assertEqual(parts['bare()'], [('load',None),('setItems',None)])
+
+    def test_hook_calls_keep_each_named_argument_and_endpoint_separate(self):
+        files = {
+            'package.json': '{"dependencies":{"next":"1","react":"1"}}',
+            'app/schedule/page.tsx': (
+                "import {useLoader} from './hook'; import {weekly,upcoming} from './api'; "
+                "function forwardUpcoming(){return upcoming()}; "
+                "export default function Page(){useLoader(weekly);useLoader(forwardUpcoming);return <main/>}"
+            ),
+            'app/schedule/hook.ts': 'export function useLoader(load:()=>unknown){'
+                                    'useEffect(()=>{try{load()}catch{reportLoadError()}}, [load])}',
+            'app/schedule/api.ts': (
+                "export function weekly(){return authenticatedApi.get('/teacher/schedule/weekly')} "
+                "export function upcoming(){return authenticatedApi.get('/teacher/schedule/upcoming')}"
+            ),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            for name, source in files.items():
+                file=root/name
+                file.parent.mkdir(parents=True,exist_ok=True)
+                file.write_text(source,encoding='utf-8')
+            with patch.object(server,'snapshot',{'project':{'key':'test','root':directory}}):
+                report=desktop.DesktopAPI().business_flows('test')
+        flow=next(flow for flow in report['flows'] if flow.get('route')=='/schedule')
+        groups={group['label']:group for group in flow['sourceGroups']}
+        for name in ('weekly','upcoming'):
+            callback = name if name=='weekly' else 'forwardUpcoming'
+            [row]=groups[f'load → {callback}()']['rows']
+            self.assertEqual(row['target']['name'],callback)
+            self.assertEqual(row['requestOwner']['name'],name)
+            self.assertEqual(row['http']['endpoint'],'/teacher/schedule/'+name)
+            self.assertEqual(row['related'][0]['code'],'load()')
+            self.assertEqual(row['receiver']['file'],'app/schedule/hook.ts')
+            self.assertTrue(row['argumentBinding'])
+        [hook] = [group for group in flow['sourceGroups'] if group['file']=='app/schedule/hook.ts'
+                  and any(row['label']=='reportLoadError' for row in group['rows'])]
+        load = next(row for row in hook['rows'] if row['label']=='load')
+        failure = next(row for row in hook['rows'] if row['label']=='reportLoadError')
+        self.assertEqual((load['flow']['part'],failure['flow']['part']), ('before','fail'))
+        self.assertEqual(load['flow']['id'],failure['flow']['id'])
 
     def test_diagram_layout_is_kept_per_project_and_diagram(self):
         with tempfile.TemporaryDirectory() as directory:

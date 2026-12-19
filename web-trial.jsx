@@ -3,6 +3,33 @@ import {ArrowLeft,Monitor,Smartphone,Play,Globe,RefreshCw} from 'lucide-react'
 import './web-trial.css'
 import {compareTrial,trialBaseline,pairLabel,pairGroups,pairDetail} from './web-comparison.mjs'
 
+function WebRunSequence({trace}){
+ const {events,replay,limited}=trace
+ const requests=new Map(events.filter(e=>e.kind==='request').map(e=>[e.order,e]))
+ const network=requests.size>0
+ return <details className="web-run-sequence" open>
+   <summary>{replay?'Tuần tự phát lại trong trình duyệt':'Tuần tự quan sát trong trình duyệt'}</summary>
+   <p>{replay?'Phản hồi lấy từ bản phát lại. ':''}Chỉ hiện sự kiện quan sát được. Nhánh catch cần dấu ghi trong mã.</p>
+   <div className="web-run-lanes" data-network={network||undefined}>
+     <strong>Trang web</strong>{network&&<strong>HTTP</strong>}
+     {events.map(event=>{
+       const req=requests.get(event.request)
+       const label=event.kind==='navigation'?'Đã mở '+event.path:
+         event.kind==='request'?(event.resource==='document'?'Tải trang · ':'')+event.method+' '+event.path:
+         event.kind==='response'?'HTTP '+event.status+' · '+(req?.resource==='document'?'tải trang · ':'')+req?.method+' '+req?.path:
+         event.kind==='failed'?'Yêu cầu thất bại · '+req?.method+' '+req?.path:
+         event.kind==='catch'?'Đã vào catch · '+event.label:'Ngoại lệ JavaScript chưa được bắt'
+       return <div key={event.order} className="web-run-event" data-kind={event.kind}
+         data-error={event.kind==='failed'||event.kind==='catch'||event.kind==='uncaught'||event.status>=400||undefined}>
+         <span>{event.order}. {label}</span>
+       </div>
+     })}
+   </div>
+   {!events.length&&<p>Chưa ghi nhận lời gọi HTTP hoặc ngoại lệ trong lần thử này.</p>}
+   {limited&&<p>Chỉ hiện 100 sự kiện đầu tiên.</p>}
+ </details>
+}
+
 // Screenshots stay in memory, keyed to the exact prompt and revision.
 const recent=new Map()
 const baselines=new Map()
@@ -286,6 +313,7 @@ export function WebTrial({scope,r,report,back,save,mode,manual}){
            return <li key={i} data-state={s.state}>{s.label} · {selected.before&&<>Trước {old?.label===s.label?names[old.state]:'—'} → Sau </>}<b>{names[s.state]}</b></li>
          })}</ol>
        </details>}
+       {selected.webTrace&&<WebRunSequence key={active} trace={selected.webTrace}/>}
        <div className="web-pair">
         {prior&&photo(prior,selected.before?'Trước (dựng lại)':'Lần trước')}
         {selected.image&&photo(selected.image,selected.before?'Sau':'Lần này')}

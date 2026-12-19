@@ -92,7 +92,7 @@ function sourceSections(rows){
      continue
    }
    if(!blocks.has(flow.id)){
-     const block={block:flow.id,kind:flow.kind,before:[],ok:[],fail:[],finally:[],after:[]}
+     const block={block:flow.id,kind:flow.kind,failureTitle:flow.failureTitle,before:[],ok:[],fail:[],finally:[],after:[]}
      blocks.set(flow.id,block)
      sections.push(block)
    }
@@ -105,7 +105,7 @@ function sourceSections(rows){
    return [
      {kind:'request',rows:before},
      {kind:'success',block,title:http?'Nếu yêu cầu thành công':'Nếu không có lỗi',rows:ok},
-     {kind:'failure',block,title:kind==='try'?'Nếu khối try ném lỗi':'Nếu Promise bị từ chối',rows:fail},
+     {kind:'failure',block,title:section.failureTitle||(kind==='try'?'Nếu khối try ném lỗi':'Nếu Promise bị từ chối'),rows:fail},
      {kind:'request',title:'Luôn chạy sau cùng',tag:'finally',rows:section.finally},
      {kind:'request',title:'Chạy tiếp sau khi đã xử lý lỗi',tag:'then',rows:after}
    ].filter(group=>group.rows.length)
@@ -124,6 +124,7 @@ function SourceSequence({flow,hits,show,pick,layout}){
  const defaultIndex=groups.findIndex(group=>group.rows.some(row=>row.http))
  const [choice,setChoice]=useState(Math.max(0,defaultIndex))
  const [modelUpdates,showModelUpdates]=useState(false)
+ const [showSetup,setShowSetup]=useState(false)
  const picked=/^source-(\d+)-/.exec(pick)
  const index=picked?Number(picked[1]):choice
  const group=groups[index]
@@ -138,10 +139,33 @@ function SourceSequence({flow,hits,show,pick,layout}){
    if(!components.has(key))components.set(key,[])
    components.get(key).push({item,i})
  })
- const targets=[...new Set(group.rows.map(row=>row.target?.file).filter(Boolean))]
+ const callbackFailures=new Map()
+ for(const row of group.rows){
+   if(!row.binding||row.target?.body==null)continue
+   const groupIndex=groups.findIndex(candidate=>candidate.file===row.target.file&&candidate.body===row.target.body)
+   const failures=groupIndex===-1?[]:groups[groupIndex].rows.flatMap((step,rowIndex)=>step.flow?.part==='fail'?
+     [{step,groupIndex,rowIndex,handlerName:row.target.name+'()'}]:[])
+   if(row.argumentBinding){
+     for(const use of (row.related||[]).filter(link=>link.kind==='invoke'&&link.from&&
+         link.from.file===row.receiver.file&&link.from.line===row.receiver.line)){
+       const index=groups.findIndex(candidate=>candidate.file===use.file&&candidate.rows.some(step=>
+         step.flow?.kind==='try'&&step.flow.part==='before'&&step.ref.line===use.line&&step.ref.code===use.code))
+       if(index===-1)continue
+       const candidate=groups[index]
+       const call=candidate.rows.find(step=>step.flow?.kind==='try'&&step.flow.part==='before'&&
+         step.ref.line===use.line&&step.ref.code===use.code)
+       candidate.rows.forEach((step,rowIndex)=>{
+         if(step.flow?.id===call.flow.id&&step.flow.part==='fail'&&
+            !failures.some(existing=>existing.groupIndex===index&&existing.rowIndex===rowIndex))
+           failures.push({step,groupIndex:index,rowIndex,participant:row.receiver,handlerName:candidate.label})
+       })
+     }
+   }
+   if(failures.length)callbackFailures.set(row,failures)
+ }
  const javaFiles=[...new Set(group.rows.map(row=>row.http?.spring?.handler.file).filter(Boolean))]
- const hasHttp=group.rows.some(row=>row.http)
- const query=group.rows.find(row=>row.http?.querySteps)?.http
+ const sourceRows=[...group.rows,...[...callbackFailures.values()].flatMap(rows=>rows.map(({step})=>step))]
+ const hasHttp=sourceRows.some(row=>row.http)
  const screenFile=group.fragment?.ref.file||flow.file
  const lanes=group.ui5?[
    [group.fragment?'Fragment XML':'Màn hình XML',basename(screenFile),screenFile],
@@ -150,21 +174,83 @@ function SourceSequence({flow,hits,show,pick,layout}){
      ['Dịch vụ HTTP',basename(group.rows.find(row=>row.http).http.transport[0].file)],
      ...(javaFiles.length?[['API Java',javaFiles.length===1?basename(javaFiles[0]):javaFiles.length+' controller',javaFiles.length===1?javaFiles[0]:null]]:[])
    ]:[])
- ]:query?[
-   ['Mã gọi',basename(group.file),group.file],
-   ['React Query','queryFn'],
-   ['Orval',basename(query.file),query.file],
-   ['HTTP','fetch'],
-   ...(javaFiles.length?[['Controller Spring',javaFiles.length===1?basename(javaFiles[0]):javaFiles.length+' controller',javaFiles.length===1?javaFiles[0]:null]]:[])
- ]:[
-   ['Mã gọi',basename(group.file),group.file],
-   ['Đích đã nối',targets.length===1?basename(targets[0]):targets.length?targets.length+' tệp':'Chưa nối được đích',targets.length===1?targets[0]:null],
-   ['HTTP',group.rows.some(row=>row.http)?'Tuyến trong mã':'Chưa thấy trong nhóm']
- ]
+ ]:[[group.component||basename(group.file),group.component===basename(group.file).replace(/\.[^.]+$/,'')?null:basename(group.file),group.file]]
+ const participants=new Map([[group.file,0]])
+ const addParticipant=(id,name,detail,file)=>{
+   if(!participants.has(id)){
+     participants.set(id,lanes.length)
+     lanes.push([name,detail,file])
+   }
+   return participants.get(id)
+ }
+ if(!group.ui5){
+   for(const {target,http,requestOwner} of sourceRows){
+     if(target?.file&&target.file!==group.file&&!requestOwner)addParticipant(target.file,basename(target.file),null,target.file)
+     for(const step of http?.querySteps||[])addParticipant(step.file,basename(step.file),null,step.file)
+   }
+ }
+ const componentParticipant=part=>addParticipant(
+   JSON.stringify(['component',part.file,part.line]),part.name||basename(part.file),null,part.file
+ )
+ for(const row of group.rows){
+   if(!row.binding||!row.requestOwner)continue
+   componentParticipant(row.receiver)
+   for(const link of row.related||[]){
+     if(link.from)componentParticipant(link.from)
+     if(link.to)componentParticipant(link.to)
+   }
+   componentParticipant(row.requestOwner)
+ }
+ const networkParticipant=hasHttp&&!group.ui5?addParticipant('network','HTTP','Yêu cầu mạng'):null
+ const receiverFor=http=>{
+   const handler=http.spring?.handler||http.backend?.handler
+   return handler?.file?addParticipant(handler.file,basename(handler.file),null,handler.file):networkParticipant
+ }
  // The reply is drawn once per block, after its first request.
  const answered=new Set()
+ const isSetup=row=>row.setup&&!row.flow
+ const setupCount=group.rows.filter(isSetup).length
+ function callRows(row,key,from,place){
+   const targetFile=row.target?.file
+   const to=participants.get(targetFile)??from
+   const {http}=row
+   const steps=http?.querySteps||[]
+   const work=targetFile&&to!==from&&{files:[targetFile],fn:row.label.split('.').at(-1).replace(/\W.*$/,'')}
+   const result=[{from,to,label:row.label,key,flow:place,work,
+     note:['Dòng '+row.ref.line,row.context,row.unresolved].filter(Boolean).join(' · ')}]
+   if(!http)return result
+   const keyHttp=key+'-http'
+   let sender=to
+   for(const step of steps){
+     const destination=participants.get(step.file)
+     result.push({from:sender,to:destination,key:keyHttp,flow:place,label:step.label,detailNetwork:true,
+       note:basename(step.file)+' · dòng '+step.line})
+     sender=destination
+   }
+   const dest=receiverFor(http)
+   const handler=http.spring?.handler||http.backend?.handler
+   result.push({from:sender,to:networkParticipant,key:keyHttp,flow:place,network:true,
+     label:http.verb+' '+(http.spring?.endpoint||http.endpoint),
+     note:[basename(http.file)+' · dòng '+http.line,http.unresolved,
+       http.backend?.prefixDefaults?.length?'Prefix mặc định trong mã':null].filter(Boolean).join(' · ')})
+   if(dest!==networkParticipant){
+     const fn=http.spring?.name||http.backend?.name
+     result.push({from:networkParticipant,to:dest,key:keyHttp,flow:place,label:fn||'Xử lý yêu cầu',detailNetwork:true,
+       note:basename(handler.file)+' · dòng '+handler.line,work:{files:[handler.file],fn}})
+   }
+   if(place?.part==='before'&&!answered.has(place.id)){
+     answered.add(place.id)
+     const replyFlow={...place,part:'ok'}
+     if(dest!==networkParticipant)result.push({from:dest,to:networkParticipant,flow:replyFlow,
+       label:'Trả kết quả HTTP',key:keyHttp,reply:true})
+     result.push({from:networkParticipant,to:sender,flow:replyFlow,label:'Phản hồi API',key:keyHttp,network:true,reply:true})
+     if(sender!==from)result.push({from:sender,to:from,flow:replyFlow,label:'Trả kết quả về trang',key,reply:true})
+   }
+   return result
+ }
  const rows=group.rows.flatMap((row,i)=>{
    const key='source-'+index+'-'+i
+   if(isSetup(row)&&!showSetup&&key!==pick&&setupCount<group.rows.length)return []
    if(group.ui5){
      if(row.modelUpdate&&!modelUpdates&&key!==pick)return []
      const http=row.http,spring=http?.spring
@@ -175,40 +261,48 @@ function SourceSequence({flow,hits,show,pick,layout}){
      return [{from:row.from,to:row.to,key,flow:row.flow,label:row.label,note:['Dòng '+row.ref.line,row.context].filter(Boolean).join(' · ')}]
    }
    const {flow:place}=row
-   if(row.http?.querySteps){
-     const {http}=row,keyHttp=key+'-http'
-     const endpoint=http.spring?.endpoint||http.endpoint
-     return [
-       {from:0,to:1,key,flow:place,label:row.label,note:'Tùy chọn truy vấn · dòng '+row.ref.line},
-       ...http.querySteps.map((step,i)=>({from:i<2?i+1:2,to:i<2?2:3,key:keyHttp,flow:place,
-         label:step.label,note:basename(step.file)+' · dòng '+step.line})),
-       {from:http.querySteps.length>2?3:2,to:http.spring?4:3,key:keyHttp,flow:place,
-         label:http.verb+' '+endpoint,network:true,
-         note:http.spring?http.spring.owner+'.'+http.spring.name+'()':http.unresolved,
-         work:http.spring&&{files:[http.spring.handler.file],fn:http.spring.name}},
-     ]
+   if(row.binding){
+     const handler=row.requestOwner?componentParticipant(row.target):participants.get(row.target.file)??0
+     const receiver=row.receiver?componentParticipant(row.receiver):handler
+     const steps=[{from:0,to:receiver,label:row.label,key,
+       note:'Dòng '+row.ref.line+' · '+row.context}]
+     for(const [j,link] of (row.related||[]).entries()){
+       const from=componentParticipant(link.from)
+       const target=link.to?componentParticipant(link.to):handler
+       const label=link.kind==='forward'?'Truyền '+link.prop:
+         link.kind==='event'?'Gắn '+link.prop+' → '+row.target.name+'()':link.code
+       steps.push({from,to:target,label,key:key+'-callback-'+j,
+         note:basename(link.file)+' · dòng '+link.line+' · '+link.label})
+     }
+     if(row.http){
+       const dest=receiverFor(row.http)
+       const keyHttp=key+'-http'
+       steps.push({from:componentParticipant(row.requestOwner||row.target),to:networkParticipant,key:keyHttp,network:true,
+         label:row.http.verb+' '+row.http.endpoint,note:basename(row.http.file)+' · dòng '+row.http.line})
+       const endpointHandler=row.http.spring?.handler||row.http.backend?.handler
+       if(dest!==networkParticipant&&endpointHandler)steps.push({from:networkParticipant,to:dest,key:keyHttp,
+         label:row.http.spring?.name||row.http.backend?.name||'Xử lý yêu cầu',detailNetwork:true,
+         note:basename(endpointHandler.file)+' · dòng '+endpointHandler.line})
+     }
+     for(const {step,groupIndex,rowIndex,participant,handlerName} of callbackFailures.get(row)||[]){
+       const failureTitle=step.flow.kind==='try'?'Nếu khối try trong '+handlerName+' ném lỗi':
+         'Nếu Promise trong '+handlerName+' bị từ chối'
+       steps.push(...callRows(step,key+'-handler-'+groupIndex+'-'+rowIndex,participant?componentParticipant(participant):handler,{
+         ...step.flow,id:key+'-handler-'+step.flow.id,failureTitle
+       }))
+     }
+     return steps
    }
-   const reply=row.http&&place?.part==='before'&&!answered.has(place.id)
-   if(reply)answered.add(place.id)
-   const sameFile=row.target?.file===group.file
-   const to=row.target&&!sameFile?1:0
-   return [
-     {from:0,to,label:row.label,key,flow:place,work:row.target&&!sameFile&&{files:[row.target.file],fn:row.label.split('.').at(-1).replace(/\W.*$/,'')},note:['Dòng '+row.ref.line,row.context,row.unresolved].filter(Boolean).join(' · ')},
-     ...(row.http?[{from:to,to:query?3:2,flow:place,label:row.http.verb+' '+row.http.endpoint,key:key+'-http',network:true,work:row.http.backend&&{files:[row.http.backend.handler.file],fn:row.http.backend.name},
-       note:[basename(row.http.file)+' · dòng '+row.http.line,row.http.backend?.name,
-         row.http.backend?.prefixDefaults?.length?'Prefix mặc định trong mã':null].filter(Boolean).join(' · ')}]:[]),
-     ...(reply?[
-       {from:query?3:2,to,flow:{...place,part:'ok'},label:'Phản hồi API',key:key+'-http',network:true,reply:true},
-       ...(to?[{from:1,to:0,flow:{...place,part:'ok'},label:'Trả kết quả về trang',key,reply:true}]:[])
-     ]:[])
-   ]
+   return callRows(row,key,0,place)
  })
  const sections=sourceSections(rows)
- const unhandled=!group.ui5&&group.rows.some(row=>row.http)&&!group.rows.some(row=>row.flow?.part==='fail')
- const select=({key,label,network})=>{
-   const row=group.rows[Number(key.split('-')[2])]
+ const unhandled=!group.ui5&&group.rows.some(row=>row.http)&&!group.rows.some(row=>row.flow?.part==='fail'||callbackFailures.has(row))
+ const select=({key,label,network,detailNetwork})=>{
+   const [,groupIndex,rowIndex,kind,handlerGroup,handlerRow]=key.split('-')
+   const group=groups[Number(kind==='handler'?handlerGroup:groupIndex)]
+   const row=group.rows[Number(kind==='handler'?handlerRow:rowIndex)]
    if(group.ui5){
-     const route=[{label:group.fragment?'Fragment XML':'Màn hình XML',file:screenFile,ref:group.fragment?.ref},
+     const route=[{label:group.fragment?'Fragment XML':'Màn hình XML',file:group.fragment?.ref.file||flow.file,ref:group.fragment?.ref},
        {label:'Controller OpenUI5',file:group.file,relation:'gắn sự kiện / tuyến'}]
      if(network){
        const http=row.http
@@ -221,7 +315,7 @@ function SourceSequence({flow,hits,show,pick,layout}){
    }
    const route=[{label:group.component,file:group.file}]
    if(row.target)route.push({label:row.label,file:row.target.file,relation:'tham chiếu từ mã'})
-   if((network||query&&row.http?.querySteps)&&row.http){
+   if((network||detailNetwork)&&row.http){
      route.push(...(row.http.querySteps||[]).map(ref=>({label:ref.label,file:ref.file,relation:'tham chiếu từ mã',ref})))
      route.push({label:row.http.spring?'Controller Spring':row.http.backend?'Handler FastAPI':'HTTP',file:row.http.backend?.handler.file,
        detail:row.http.spring?.endpoint||row.http.endpoint,relation:'gửi HTTP'})
@@ -238,6 +332,10 @@ function SourceSequence({flow,hits,show,pick,layout}){
        {options.map(({item,i})=><option key={i} value={i}>{item.label} · dòng {item.rows[0].ref.line}</option>)}
      </optgroup>)}
  </select></label>
+   {setupCount>0&&setupCount<group.rows.length&&<label>
+     <input type="checkbox" checked={showSetup} onChange={event=>setShowSetup(event.target.checked)}/>
+     Hiện bước khởi tạo và đọc tham số ({setupCount})
+   </label>}
    {group.ui5&&group.rows.some(row=>row.modelUpdate)&&<label><input type="checkbox" checked={modelUpdates}
      onChange={event=>showModelUpdates(event.target.checked)}/> Hiện các bước cập nhật màn hình</label>}
    {layout==='cards'?<div className="execution-cards">
@@ -370,13 +468,13 @@ function SequenceDiagram({flow,hits,pick,lanes,groups,select,call,note:remark,so
  const x=lane=>(lane+.5)*100
  const renderGroup=({kind,title,tag,rows},index,list)=><section className={'seq-group '+kind} key={kind+index} aria-label={title||'Gửi yêu cầu'}>
      {title&&<h3><b>{tag||(index?'else':list.length>1?'alt':'opt')}</b> {title}</h3>}
-     {rows.map(({from,to,label,key,reply,note,network,depth,work,issues,exception})=>{
+     {rows.map(({from,to,label,key,reply,note,network,detailNetwork,depth,work,issues,exception})=>{
        const same=from===to
        const reversed=from>to
        const left=x(Math.min(from,to))/lanes.length+'%'
        const own=work?hits.filter(hit=>work.files.includes(hit.path)&&(!hit.e.action||!hit.e.name||hit.e.name===work.fn)):[]
        const hit=own.find(entry=>entry.active)||own[0]
-       const open=()=>select({key,label,from,to,network,reply})
+       const open=()=>select({key,label,from,to,network:network||detailNetwork,reply})
        return <div className={'seq-row'+(same?' self':'')+(reversed?' reverse':'')+(reply?' reply':'')+(network?' network':'')+(depth!==undefined?' python-call-row':'')+(hit?hit.active?' ai-live':' ai-done':'')} key={key+label} style={{'--step-start':left,'--span':Math.abs(from-to)||1,'--python-depth':depth}}>
         <button data-last={same&&from===lanes.length-1||undefined} data-exception={exception||undefined} aria-pressed={pick===key&&!(sourceOnly&&reply)} onClick={open}>
           {flow.javafx&&typeof label==='string'?label.split(/(?=\()/).map((part,i)=><React.Fragment key={i}>{i>0&&<wbr/>}{part}</React.Fragment>):typeof label==='string'?label.split(/(?<=[a-z.])(?=[A-Z])/).map((word,i)=><React.Fragment key={i}>{i>0&&<wbr/>}{word}</React.Fragment>):label}{note&&<small>{note}</small>}
@@ -401,14 +499,14 @@ function SequenceDiagram({flow,hits,pick,lanes,groups,select,call,note:remark,so
    {flow.javaUnknown?.length>0&&<details className="java-unknown"><summary>{flow.javaUnknown.length} vị trí chưa xác định được đích gọi</summary>
     <ul>{flow.javaUnknown.map((u,i)=><li key={i}>{u.name}() · {u.file.split('/').at(-1)}:{u.line}</li>)}</ul></details>}
    <div className="seq-lanes">
-    {lanes.map(([name,file,path])=>{
+    {lanes.map(([name,file,path],i)=>{
      const active=path&&hits.find(hit=>hit.path===path&&hit.active)
-     return <div key={name} className={active?'ai-touch':undefined}><strong>{name}</strong><code>{flow.javafx&&typeof file==='string'?file.split(/(?=Controller$)/).map((s,i)=><React.Fragment key={i}>{i>0&&<wbr/>}{s}</React.Fragment>):file}</code>
+     return <div key={i} title={path} className={active?'ai-touch':undefined}><strong>{sourceOnly?name.split(/(?<=[a-z])(?=[A-Z])|(?=\.[a-z]+$)/).map((part,j)=><React.Fragment key={j}>{j>0&&<wbr/>}{part}</React.Fragment>):name}</strong>{file&&<code>{flow.javafx&&typeof file==='string'?file.split(/(?=Controller$)/).map((s,i)=><React.Fragment key={i}>{i>0&&<wbr/>}{s}</React.Fragment>):file}</code>}
      {active&&<span className="work-badge running">{active.e.agent} · {active.verb}</span>}</div>
     })}
    </div>
    <div className="seq-body">
-    <div className="seq-lifelines" aria-hidden="true">{lanes.map(([name])=><i key={name}/>)}</div>
+    <div className="seq-lifelines" aria-hidden="true">{lanes.map((_,i)=><i key={i}/>)}</div>
     {frames.map((frame,i)=>frame.outcome?<div className="seq-alternatives" key={i}>{frame.groups.map(renderGroup)}</div>:
       <React.Fragment key={i}>{frame.groups.map(renderGroup)}</React.Fragment>)}
    </div>

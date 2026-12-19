@@ -3,6 +3,7 @@ const {parseSource}=require('./analyze.cjs')
 const {ui5Chains,springRoutes}=require('./business-ui5.cjs')
 const {springBackend,scheduledJobs}=require('./business-spring.cjs')
 const {queryRequest}=require('./business-query.cjs')
+const {callbackResolver}=require('./business-typescript.cjs')
 const path=require('node:path')
 const {execFile,execFileSync}=require('node:child_process')
 const git=(...args)=>execFileSync('git',args,{encoding:'utf8',windowsHide:true,stdio:['ignore','pipe','ignore'],timeout:4000,maxBuffer:3000000})
@@ -76,6 +77,7 @@ async function main(){
    return revisions.get(file)
  }
  const cache=new Map(),hashes={}
+ const {resolve:resolveCallback,propUses,hookCallbacks}=callbackResolver(baseDir,files)
  const configs=new Map()
  function parse(rev,file){
    if(fromDisk&&rev)return
@@ -524,13 +526,14 @@ async function main(){
  // Where a call sits: try, catch, finally or a promise callback, read up to its group.
  function callFlow(call,scope){
    const frames=[]
-   let condition,wait
+   const conditions=[]
+   let wait
    for(let child=call,node=call.parent;node&&child.id!==scope.id;child=node,node=node.parent){
-     if(node.type==='if_statement'&&!condition){
+     if(node.type==='if_statement'){
        const negative=field(node,'alternative')?.id===child.id
        if(negative||field(node,'consequence')?.id===child.id){
          const text=field(node,'condition').text.replace(/^\(|\)$/g,'').replace(/\s+/g,' ')
-         condition=(negative?'nếu không: ':'nếu ')+(text.length>48?text.slice(0,47)+'…':text)
+         conditions.unshift((negative?'nếu không: ':'nếu ')+(text.length>100?text.slice(0,99)+'…':text))
        }
      }
      if(node.type==='await_expression'&&!frames.some(frame=>frame.kind==='try'))wait=node
@@ -559,7 +562,7 @@ async function main(){
    const inner=frames.slice(0,-1).find(item=>item.part==='fail'||item.part==='finally')
    const within=inner&&(inner.part==='finally'?'trong finally bên trong':'trong nhánh lỗi bên trong')
    return {frame,inner:frames.slice(0,-1).some(item=>item.kind==='promise'&&item.part!=='before'),
-     context:[condition,within].filter(Boolean).join(' · ')}
+     context:[...conditions,within].filter(Boolean).join(' · ')}
  }
  // Split each group into the request, its success path and its error path.
  function markFlows(file,rows,placed){
@@ -613,11 +616,57 @@ async function main(){
    }
    return {node:view,label:'Thân thành phần'}
  }
+ function requestIn({file,root:service,node:callee},direct=false){
+   const http=nodes(callee,'call_expression').filter(candidate=>!direct||callScope(candidate,callee).node.id===callee.id).map(candidate=>{
+     const fn=field(candidate,'function')
+     const member=fn?.type==='await_expression'?fn.namedChildren[0]:fn
+     return {candidate,receiver:field(member,'object')?.text,method:field(member,'property')?.text}
+   }).filter(({receiver,method})=>/^(get|put|post|delete|patch)$/.test(method)&&
+     /^(api|authenticatedApi|axios|apiClient|\(options\??\.client\s*\?\?\s*client\))$/.test(receiver))
+   if(http.length===1){
+     const {candidate,method}=http[0]
+     const arg=field(candidate,'arguments')?.namedChildren[0]
+     const url=arg?.type==='object'?field(arg.namedChildren.find(node=>node.type==='pair'&&field(node,'key')?.text==='url'),'value'):arg
+     const endpoint=(literalEndpoint(url,service)??endpointPattern(url,service))?.split('?')[0]
+     if(endpoint?.startsWith('/'))return {...inspect(file,candidate),endpoint,verb:method.toUpperCase(),api:true}
+   }
+ }
  function attachSourceGroups(flow,root,entry=exportedFunction(root,'default'),routeEntries=[]){
    const queue=routeEntries.length?[...routeEntries]:
      [{target:flow.file,targetRoot:root,definition:entry||root,component:name(entry)||path.posix.basename(flow.file)}]
    const visited=new Set()
    const grouped=[]
+   function callbackRequest(typed,seen=new Set()){
+     const id=typed.file+':'+typed.body
+     if(seen.has(id)||seen.size>=5)return {related:[]}
+     seen.add(id)
+     const found=implementation(typed)
+     if(!found)return {related:[]}
+     const direct=requestIn(found,true)
+     if(direct)return {http:direct,owner:typed,related:[]}
+     const body=field(found.node,'body')
+     const statements=body?.namedChildren.filter(node=>node.type!=='comment')
+     let expression=body?.type==='statement_block'&&statements.length===1&&statements[0].type==='return_statement'?
+       statements[0].namedChildren[0]:body
+     while(expression&&['await_expression','parenthesized_expression'].includes(expression.type))expression=expression.firstNamedChild
+     if(expression?.type!=='call_expression')return {related:[]}
+     const callee=field(expression,'function')
+     const next=callee&&resolveCallback(typed.file,callee,true)
+     if(!next)return {related:[]}
+     const child=callbackRequest(next,seen)
+     return {...child,related:[{...ref(typed.file,expression),from:typed,to:next,kind:'invoke',
+       label:'Lời gọi chuyển tiếp'},...child.related]}
+   }
+   function implementation(resolved){
+     if(!resolved)return
+     const root=parse(null,resolved.file)
+     let node=root?.descendantForIndex(resolved.body)
+     for(;node;node=node.parent){
+       if(field(node,'body')?.startIndex===resolved.body&&
+          /^(function_declaration|function_expression|arrow_function|method_definition)$/.test(node.type))
+         return {file:resolved.file,root,node}
+     }
+   }
    while(queue.length){
      const {target,targetRoot,definition,component}=queue.shift()
      const id=target+':'+definition.startIndex
@@ -635,7 +684,7 @@ async function main(){
      const children=renderedComponents(target,targetRoot,flow.edges,definition)
      const groups=new Map()
      function add(scope,row){
-       if(!groups.has(scope.node.startIndex))groups.set(scope.node.startIndex,{component,label:scope.label,caption:scope.caption,file:target,owner,heading,rows:[]})
+       if(!groups.has(scope.node.startIndex))groups.set(scope.node.startIndex,{component,label:scope.label,caption:scope.caption,file:target,owner,heading,body:field(scope.node,'body')?.startIndex,scope:scope.node.startIndex,rows:[]})
        groups.get(scope.node.startIndex).rows.push(row)
      }
      const placed=new Map()
@@ -644,15 +693,21 @@ async function main(){
        // .then(setItems) names its callback instead of calling it.
        const named=(field(call,'arguments')?.namedChildren||[]).filter(arg=>arg.type==='identifier'&&arg.text!=='undefined'||arg.type==='member_expression')
        return chained(call)?.type==='call_expression'?named:[call,...named]
-     }).sort((a,b)=>a.startIndex-b.startIndex)
+     }).sort((a,b)=>a.endIndex-b.endIndex||b.startIndex-a.startIndex)
      for(const call of callSites){
        const evidence=call.type==='call_expression'?callRef(target,call):{...ref(target,call),callee:call.text,args:[]}
        if(!evidence)continue
        const row={label:evidence.callee,ref:{...evidence,calls:[evidence]}}
        const [symbol,method,...suffix]=evidence.callee.split('.')
        const reference=suffix.length?null:imports.get(symbol)
-       const declaration=reference&&importedDeclaration(reference,method)
-       const localTarget=!method&&local.get(symbol)
+       const scope=callScope(call,definition)
+       const namedCallback=call.type!=='call_expression'
+       const jsxCallback=scope.node.type==='jsx_attribute'&&/^on[A-Z]/.test(scope.label)
+       const expression=namedCallback?call:field(call,'function')
+       const typed=(namedCallback||jsxCallback)&&expression&&resolveCallback(target,expression,!namedCallback)
+       const declaration=typed?implementation(typed):!(namedCallback||jsxCallback)&&reference&&importedDeclaration(reference,method)
+       const localTarget=!(namedCallback||jsxCallback)&&!method&&local.get(symbol)
+       if(typed)row.target={file:typed.file,line:typed.line,code:typed.code}
        if(localTarget&&localTarget.id!==definition.id){
          row.target=ref(target,localTarget)
          if(!nodes(definition,'function_declaration').some(node=>node.id===localTarget.id))
@@ -661,7 +716,9 @@ async function main(){
        const callee=declaration?.node
        if(callee){
          const service=declaration.root
-         row.target=ref(declaration.file,callee)
+         if(!typed)row.target=ref(declaration.file,callee)
+         if(typed&&declaration.file!==target&&!namedCallback&&jsxCallback)
+           queue.push({target:declaration.file,targetRoot:service,definition:callee,component:typed.name})
          if(call.type==='call_expression'&&!method){
            const query=queryRequest(declaration,(file,root,callee)=>{
              const entry=relativeImports(file,root).get(callee)
@@ -672,23 +729,34 @@ async function main(){
          }
          if(!row.http&&!method&&/^use[A-Z]/.test(symbol))
            queue.push({target:declaration.file,targetRoot:service,definition:callee,component:symbol})
-         const http=nodes(callee,'call_expression').map(candidate=>{
-           const fn=field(candidate,'function')
-           const member=fn?.type==='await_expression'?fn.namedChildren[0]:fn
-           return {candidate,receiver:field(member,'object')?.text,method:field(member,'property')?.text}
-         }).filter(({receiver,method})=>/^(get|put|post|delete|patch)$/.test(method)&&
-           /^(api|authenticatedApi|axios|apiClient|\(options\??\.client\s*\?\?\s*client\))$/.test(receiver))
-         if(!row.http&&http.length===1){
-           const {candidate,method}=http[0]
-           const arg=field(candidate,'arguments')?.namedChildren[0]
-           const url=arg?.type==='object'?field(arg.namedChildren.find(node=>node.type==='pair'&&field(node,'key')?.text==='url'),'value'):arg
-           const endpoint=(literalEndpoint(url,service)??endpointPattern(url,service))?.split('?')[0]
-           if(endpoint?.startsWith('/'))row.http={...inspect(declaration.file,candidate),endpoint,verb:method.toUpperCase(),api:true}
-         }
+         const http=row.http||requestIn(declaration)
+         if(http)row.http=http
        }
-       const scope=callScope(call,definition)
+       if(scope.node.id===definition.id&&!row.target&&!row.http&&
+          /^(useState|useRef|useCallback|useSearchParams|Number(?:\.isSafeInteger)?|query\.get)$/.test(evidence.callee)){
+         row.setup=true
+         const binding=field(call.parent,'name')
+         const variable=binding?.type==='array_pattern'?binding.namedChildren[0]:binding
+         if(call.parent.type==='variable_declarator'&&variable?.type==='identifier')
+           row.label=evidence.callee+' · '+variable.text
+       }
        placed.set(row,{...callFlow(call,scope.node),call})
        add(scope,row)
+       if(!namedCallback&&!method&&reference&&/^use[A-Z]/.test(symbol)&&
+          nodes(field(declaration?.node,'parameters'),'function_type').length&&
+          field(call,'arguments')?.namedChildren.some(arg=>arg.type==='identifier'||arg.type==='member_expression')){
+         for(const binding of hookCallbacks(target,call)){
+           const {target:typed,receiver,related,parameter,position}=binding
+           const argument=field(call,'arguments')?.namedChildren.filter(node=>node.type!=='comment')[position]
+           if(!argument)continue
+           const request=callbackRequest(typed)
+           add({node:argument,label:parameter+' → '+typed.name+'()'},
+             {binding:true,argumentBinding:true,label:'Truyền '+typed.name+' vào '+parameter,ref:ref(target,argument),
+              target:typed,receiver,related:[...related,...request.related],
+              ...(request.http?{http:request.http,requestOwner:request.owner}:{}),
+              context:'Callback của '+symbol+' tại lời gọi này'})
+         }
+       }
      }
      for(const group of groups.values())markFlows(target,group.rows,placed)
      for(const child of children){
@@ -701,6 +769,21 @@ async function main(){
          .flatMap(clause=>clause.namedChildren.filter(child=>child.type==='identifier').map(id=>id.text))))
      const tags=[...nodes(definition,'jsx_opening_element'),...nodes(definition,'jsx_self_closing_element')]
      for(const tag of tags){
+       for(const attr of tag.namedChildren.filter(node=>node.type==='jsx_attribute')){
+         const [property,value]=attr.namedChildren
+         const expression=value?.type==='jsx_expression'&&value.namedChildren[0]
+         if(!/^on[A-Z]/.test(property.text)||!['identifier','member_expression','parenthesized_expression'].includes(expression?.type))continue
+         const typed=resolveCallback(target,expression)
+         if(!typed)continue
+         const tagName=field(tag,'name')
+         const trace=tagName?propUses(target,tagName,property.text):{related:[]}
+         add({node:attr,label:property.text,caption:controlText(attr)},
+           {binding:true,label:'Gắn '+property.text+' → '+typed.name+'()',ref:ref(target,attr),
+            target:{file:typed.file,line:typed.line,code:typed.code,name:typed.name,body:typed.body},
+            ...trace,context:'Hàm được truyền qua prop sự kiện'})
+         const callee=implementation(typed)
+         if(callee&&callee.file!==target)queue.push({target:callee.file,targetRoot:callee.root,definition:callee.node,component:typed.name})
+       }
        if(name(tag)!=='a'&&!linkAliases.has(name(tag)))continue
        const href=propsAt(target,tag).find(prop=>prop.parameter==='href')
        if(href&&/^['"]\/(?!\/)/.test(href.value))add(callScope(tag,definition),
@@ -710,7 +793,21 @@ async function main(){
        {label:'Render '+name(tags[0]),ref:ref(target,tags[0])})
      grouped.push(...groups.values())
    }
-   flow.sourceGroups=grouped
+   const unique=new Map()
+   for(const group of grouped){
+     const key=JSON.stringify([group.file,group.scope,group.rows.map(row=>[
+       row.ref.line,row.ref.code,row.label,row.context,row.flow?.part
+     ])])
+     const previous=unique.get(key)
+     if(!previous){unique.set(key,group);continue}
+     group.rows.forEach((row,i)=>{
+       const original=previous.rows[i]
+       for(const field of ['target','http','related','receiver','requestOwner']){
+         if(original[field]==null&&row[field]!=null)original[field]=row[field]
+       }
+     })
+   }
+   flow.sourceGroups=[...unique.values()]
  }
  function importedDeclaration({target,exported},method,seen=new Set()){
    if(seen.has(target)||seen.size>=8)return

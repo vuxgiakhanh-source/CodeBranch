@@ -124,3 +124,15 @@
  .web-test:has(.pair-groups) .pair-groups{gap:5px}
  .web-test:has(.pair-groups) .web-large{padding:4px}
 }
+
+.web-run-sequence{padding:8px;border:1px solid #ded7c9;border-radius:6px;color:#273942;background:#faf9ef}
+.web-run-sequence>summary{cursor:pointer;font-weight:600}
+.web-run-sequence>p{font-size:12px;margin:6px 0}
+.web-run-lanes{display:grid;grid-template-columns:minmax(0,1fr);gap:4px}
+.web-run-lanes[data-network]{grid-template-columns:repeat(2,minmax(0,1fr))}
+.web-run-lanes>strong{padding:6px;background:#c4e5ee;border:1px solid #9ab7c0;border-radius:6px;text-align:center}
+.web-run-event{grid-column:1/-1;display:grid;padding:3px 6px;overflow-wrap:anywhere;font-size:12px}
+.web-run-event:is([data-kind=request],[data-kind=response],[data-kind=failed]){border-bottom:1px solid #69818b}
+.web-run-event[data-kind=request] span::after{content:' →'}
+.web-run-event:is([data-kind=response],[data-kind=failed]) span::before{content:'← '}
+.web-run-event[data-error]{color:#7f3217;background:#fff1df}
