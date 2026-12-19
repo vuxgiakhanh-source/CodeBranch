@@ -17,7 +17,7 @@
 
 ## Bàn giao gần nhất
 
-19/12/2026 xem Nối PhoneStack, overload Export và WebSocket cuối CONTEXTS.md. Đã xác minh 9 tuyến PhoneStack, hai chữ ký Export và đường gửi WebSocket tới handler. Khi nối mạng tĩnh cần codec, loại gói và đăng ký máy chủ khớp. Còn phản hồi WebSocket, record pattern/phụ thuộc Lena và bằng chứng chạy thật. Build, 81 test JS, 53 test Python và desktop smoke đạt.
+19/12/2026 xem Phản hồi LOGOUT_SUCCESS và record pattern Lena cuối CONTEXTS.md. Đã khớp callback và kiểm thử qua WebSocket loopback bằng session thử. Record pattern giữ nguyên mã/dòng nguồn, chỉ phục hồi khi kiểm tra lại được nhãn. Lena còn thiếu hai jar riêng, ánh xạ Employee và bằng chứng chạy thật. Build, 81 test JS, 54 test Python và desktop smoke đạt.
 
 ## Làm việc với người dùng
 

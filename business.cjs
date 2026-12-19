@@ -1000,10 +1000,37 @@ async function main(){
        return fs.readFileSync(local,'utf8')
      }
      const trees=new Map()
+     const recordCases=new Map()
      const parse=file=>{
        if(!trees.has(file)){
          const source=read(file)
-         trees.set(file,source?java.parse(source).rootNode:null)
+         const tree=source?java.parse(source).rootNode:null
+         trees.set(file,tree)
+         if(tree){
+           const candidates=nodes(tree,'switch_label').flatMap(label=>{
+             const pattern=label.namedChildren[0], identifier=field(pattern,'name')
+             if(pattern?.type!=='method_invocation'||!field(pattern,'object')||
+                !/^[A-Z][\w$]*$/.test(identifier?.text||'')||!/^case\s/.test(label.text))return []
+             return [{label,pattern,identifier}]
+           })
+           if(candidates.length){
+             // Older Java grammars see a qualified record pattern as a call. Confirm
+             // the equivalent unqualified label before using the original case body.
+             let normalized=source
+             for(const {pattern,identifier} of [...candidates].reverse()){
+               const from=pattern.startIndex,to=identifier.startIndex
+               normalized=normalized.slice(0,from)+normalized.slice(from,to).replace(/[^\r\n]/g,' ')+normalized.slice(to)
+             }
+             const check=java.parse(normalized)
+             const labels=new Map(nodes(check.rootNode,'switch_label').map(label=>[label.startIndex,label]))
+             recordCases.set(file,candidates.flatMap(({label,pattern,identifier})=>{
+               const parsed=labels.get(label.startIndex)
+               const confirmed=nodes(parsed,'record_pattern').some(node=>node.startIndex===identifier.startIndex)
+               return confirmed&&!parsed.hasError()?[{label,pattern}]:[]
+             }))
+             check.delete()
+           }
+         }
        }
        return trees.get(file)
      }
@@ -1015,7 +1042,7 @@ async function main(){
            if(fs.existsSync(path.join(directory,'lombok.config')))return true
            if(directory===root||path.dirname(directory)===directory)return false
          }
-       })
+       },file=>recordCases.get(file)||[])
        return analyze(route)
      }}
    }

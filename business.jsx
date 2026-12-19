@@ -5,7 +5,7 @@ import {taskItems} from './activity.mjs'
 import {SourceFilePreview} from './business-step.jsx'
 import React,{useState,useEffect,useMemo,useRef} from 'react'
 import {highlightSource} from './engineering.jsx'
-import {isSaved,changeStory,turnProgress,liveHits,backendCall,backendGaps,backendLocations,backendRoute,flowFiles,flowKey,latestLiveWrite,locateWork,projectWrites,shortFile,websocketRefs} from './flow-work.mjs'
+import {isSaved,changeStory,turnProgress,liveHits,backendCall,backendGaps,backendLocations,backendRoute,flowFiles,flowKey,latestLiveWrite,locateWork,projectWrites,shortFile,websocketRefs,websocketReplyRefs} from './flow-work.mjs'
 import {ArrowLeft,GitBranch,CodeXml,Globe,Boxes,Monitor,Eye,Network,GraduationCap,UserRound,Sparkles} from 'lucide-react'
 const fileName=p=>p.split('/').at(-1)
 const dependencyKey=edge=>['dependency',edge.parent,edge.target,edge.line].join(':')
@@ -111,6 +111,7 @@ export function Diagram({f,hits,sequence,sequenceLayout,step:given,onStep,initia
      refs['ws-'+i+'-route']=[link.entry,link.route,link.decode,link.registration,link.dispatch,
        ...(link.routerIssues||[]).map(issue=>({...issue,file:link.dispatch.file}))]
      refs['ws-'+i+'-handler']=[link.case,link.handler,...(link.issues||[]).map(issue=>({...issue,file:link.handler.file}))]
+     for(const [j,reply] of (link.responses||[]).entries())refs['ws-'+i+'-reply-'+j]=websocketReplyRefs(reply)
    }
    refs.websocket=f.websocket?.flatMap(websocketRefs)
  }
@@ -215,7 +216,7 @@ export function Diagram({f,hits,sequence,sequenceLayout,step:given,onStep,initia
      {label:edge.caller+'()',file:edge.call.file},
      {label:edge.name+'()',file:edge.target.file,relation:'gọi hàm'}
    ]
-   const socket=/^ws-(\d+)/.exec(key)
+   const socket=/^ws-(\d+)(?:-reply-(\d+))?/.exec(key)
    const link=socket&&f.websocket?.[Number(socket[1])]
    if(link)route=[
      {label:'Nơi tạo yêu cầu',file:link.origin.file,ref:link.origin},
@@ -223,6 +224,15 @@ export function Diagram({f,hits,sequence,sequenceLayout,step:given,onStep,initia
      ...(link.handler?[
        {label:'Máy chủ nhận và định tuyến',file:link.route.file,ref:link.route,relation:'qua WebSocket'},
        {label:link.method+'()',file:link.handler.file,ref:link.handler,relation:'khớp mã gói đã đăng ký'},
+     ]:[])
+   ]
+   const reply=link&&socket[2]!=null&&link.responses?.[Number(socket[2])]
+   if(reply)route=[
+     {label:'Máy chủ gửi '+reply.packet,file:reply.send.file,ref:reply.send,relation:'phản hồi WebSocket'},
+     ...(reply.receive?[
+       {label:'Máy khách nhận WebSocket',file:reply.receive.file,ref:reply.receive},
+       {label:'Dispatcher chọn '+reply.packet,file:reply.clientCase.file,ref:reply.clientCase,relation:'khớp loại gói'},
+       {label:reply.method+'()',file:reply.callback.file,ref:reply.callback,relation:'gọi listener đã đăng ký'},
      ]:[])
    ]
    const branch=/^part(\d+)/.exec(key)
@@ -275,9 +285,11 @@ export function Diagram({f,hits,sequence,sequenceLayout,step:given,onStep,initia
    <details className="backend-evidence-list"><summary>Cần chạy thật · WebSocket</summary>
      <ul>{[...new Set(f.websocket.map(link=>link.runtime))].map(reason=><li key={reason}>{reason}</li>)}</ul>
    </details>
-   {f.websocket.some(link=>link.unresolved)&&<details className="backend-evidence-list"><summary>Vị trí chưa nối · WebSocket</summary>
-     <ul>{f.websocket.map((link,i)=>link.unresolved&&<li key={i}><button onClick={()=>show('ws-'+i,link.packet)}>
-       {link.packet} · {link.unresolved}</button></li>)}</ul>
+   {f.websocket.some(link=>link.unresolved||link.responses?.some(reply=>reply.unresolved))&&<details className="backend-evidence-list"><summary>Vị trí chưa nối · WebSocket</summary>
+     <ul>{f.websocket.flatMap((link,i)=>[
+       ...(link.unresolved?[{...link,key:'ws-'+i}]:[]),
+       ...(link.responses||[]).flatMap((reply,j)=>reply.unresolved?[{...reply,key:'ws-'+i+'-reply-'+j}]:[])
+     ]).map(({key,packet,unresolved})=><li key={key}><button onClick={()=>show(key,packet)}>{packet} · {unresolved}</button></li>)}</ul>
    </details>}
  </div>}
  {!opened&&f.sourceGroups?.some(group=>group.rows.some(row=>row.http?.runtime?.length||row.unresolved))&&
@@ -307,6 +319,12 @@ export function Diagram({f,hits,sequence,sequenceLayout,step:given,onStep,initia
          <button onClick={()=>show('be|'+opened.source+'|'+kind+'-'+i,entry.reason)}>{shortFile(entry.file)}:{entry.line} · {entry.reason}</button>
        </li>)}</ul></details>
    })}
+   {opened.backend.cases?.length>0&&<details className="backend-evidence-list">
+     <summary>Nhánh record pattern · {opened.backend.cases.length}</summary>
+     <ul>{opened.backend.cases.map((entry,i)=><li key={i}>
+       <button onClick={()=>show('be|'+opened.source+'|case-'+i,entry.label)}>{entry.label}</button>
+     </li>)}</ul>
+   </details>}
    {sequence&&opened.backend.calls.some(entry=>entry.kind==='rule')&&<label><input type="checkbox" checked={mathSteps} onChange={event=>showMathSteps(event.target.checked)}/>Hiện hàm tính toán</label>}
  </div>}
  <Stage {...stageProps}>

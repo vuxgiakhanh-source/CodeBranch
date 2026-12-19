@@ -31,7 +31,18 @@ function javaGroups(flow){
          issues:link.routerIssues,work:{files:[link.dispatch.file],fn:'route'}},
        {from:3,to:4,key:key+'-handler',label:link.method+'()',note:link.handler.file.split('/').at(-1),
          issues:link.issues,work:{files:[link.handler.file],fn:link.method}}
-     ]:[])
+     ]:[]),
+     ...(link.responses||[]).flatMap((reply,j)=>{
+       if(!reply.callback)return []
+       const id=key+'-reply-'+j
+       return [
+         {from:4,to:2,key:id,label:reply.packet,network:true,reply:true,
+           note:'Phản hồi WebSocket từ mã',work:{files:[reply.send.file],fn:'send'}},
+         {from:2,to:2,key:id,label:'Dispatcher · '+reply.packet,note:reply.clientCase.file.split('/').at(-1)},
+         {from:2,to:2,key:id,label:reply.method+'()',note:reply.callback.file.split('/').at(-1),
+           work:{files:[reply.callback.file],fn:reply.method}}
+       ]
+     })
    ]
  })
  return [{kind:'request',rows:[
@@ -62,7 +73,8 @@ function backendRows(call,withRules,laneIndexes){
    const ops=tables?tables.map(table=>table.name+' ('+[...new Set(table.uses.filter(use=>use.by===entry.name).map(use=>use.op.toLowerCase()))].join(', ')+')').join(', '):''
    const key='be|'+call.source+'|'+entry.key
    const row={from:lane(caller(entry)),to:lane(entry),label:(spring?entry.owner+'.':'')+entry.name+'()',key,branch:entry.branch,
-     note:spring?entry.detail:ops||entry.detail||entry.owner,title:entry.detail,work:{files:[entry.target.file],fn:entry.name}}
+     note:spring?[entry.condition?.code,entry.detail].filter(Boolean).join(' · '):ops||entry.detail||entry.owner,
+     title:entry.detail,work:{files:[entry.target.file],fn:entry.name}}
    if(!spring||entry.kind!=='data')return [row]
    return [row,{from:laneIndexes.repository,to:laneIndexes.query,label:entry.detail||'Truy vấn chưa rõ',key:key+'-query',branch:entry.branch,note:entry.query?.replace(/\s+/g,' ').slice(0,140)},
      ...(tables||[]).map(table=>({from:laneIndexes.query,to:laneIndexes.table,label:table.name,key:'be|'+call.source+'|table-'+table.name+'@'+entry.key,branch:entry.branch,note:table.ops.join(', ')+' · '+entry.name+'()'}))]
@@ -312,7 +324,7 @@ function SequenceFlow({flow,hits,show,pick,layout,call,rules}){
  ]
  const select=({key,label,from,to,network,reply})=>show(key,label.replace(/^\d+\. /,''),[...new Set([from,to])].map((i,index)=>({
    label:lanes[i][0],detail:lanes[i][1],file:lanes[i][2],
-   relation:index?(network?(key.startsWith('ws-')?'gửi WebSocket':reply?'phản hồi HTTP':'gửi HTTP'):(reply?'trả kết quả':'gọi hàm')):undefined
+   relation:index?(network?(key.startsWith('ws-')?(reply?'phản hồi WebSocket':'gửi WebSocket'):reply?'phản hồi HTTP':'gửi HTTP'):(reply?'trả kết quả':'gọi hàm')):undefined
  })))
  if(layout==='cards')return <div className="execution-cards">
    <div className="execution-card-title">

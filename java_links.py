@@ -52,11 +52,11 @@ def read_links(root, sources, hashes, views, classes):
         file = files[int(key.split(':')[0])]
         line = int(at)
         text = lines[file][line-1].strip()[:240]
-        if kind in 'W G S V Q T P K Y'.split():
+        if kind in 'W G S V Q T P K Y O J H D N F'.split():
             protocol[kind].append((key, dict(file=file,line=line,code=text), args))
         elif kind in ('M','B'):
             name, params = args
-            nodes[key] = dict(file=file,line=line,code=text,name=name,params=params,
+            nodes[key] = dict(key=key,file=file,line=line,code=text,name=name,params=params,
                               calls=[],issues=[],unknown=[],dynamic=kind=='B')
             if kind=='M':
                 starts[file,line,name].append(key)
@@ -95,7 +95,7 @@ def read_links(root, sources, hashes, views, classes):
 
 def websocket_links(facts, nodes):
     """Join sources with the same packet enum and codec, anchored to a proven client send."""
-    sends, forwards, registrations, servers, switches, calls = (defaultdict(list) for _ in range(6))
+    sends, replies, forwards, registrations, servers, switches, calls = (defaultdict(list) for _ in range(7))
     peeks = defaultdict(list)
     for key, ref, (variable, codec) in facts['V']:
         peeks[key, variable].append((ref, codec))
@@ -105,8 +105,10 @@ def websocket_links(facts, nodes):
         if len(possible)==1:
             guards[key].append((ref, possible[0], nodes.get(key, {}).get('issues', [])))
     supported = {(handler, packet) for _, _, (handler, packet) in facts['Y']}
-    for key, ref, (arg, codec) in facts['W']:
-        sends[key, arg].append((ref, codec, nodes.get(key, {}).get('issues', [])))
+    for key, ref, (arg, codec, client) in facts['W']:
+        sends[key, arg].append((ref, codec, nodes.get(key, {}).get('issues', []), client))
+    for key, ref, (arg, codec) in facts['O']:
+        replies[key, arg].append((ref, codec, nodes.get(key, {}).get('issues', []), ''))
     for key, _, (arg, target, position) in facts['T']:
         forwards[key, arg].append((target, position))
     for _, ref, (server, field, handler) in facts['G']:
@@ -120,42 +122,93 @@ def websocket_links(facts, nodes):
         if (handler, packet) in supported and target in nodes:
             switches[handler, packet].append((ref, nodes[target]))
 
-    def transport(target, arg):
-        pending, seen, result = deque([(target,arg)]), set(), {}
+    def forwarded(target, arg):
+        pending, seen = deque([(target,arg)]), set()
         while pending and len(seen)<60:
             step = pending.popleft()
             if step in seen:
                 continue
             seen.add(step)
-            for ref, codec, issues in sends[step]:
-                result[ref['file'], ref['line'], codec] = (ref,codec,issues)
+            yield step
             pending.extend(forwards[step])
+
+    def transport(target, arg, terminals):
+        result = {}
+        for step in forwarded(target,arg):
+            for ref, codec, issues, client in terminals[step]:
+                result[ref['file'], ref['line'], codec, client] = (ref,codec,issues,client)
         return list(result.values())
 
     def location(node):
         return {key: node[key] for key in ('file','line','code')}
 
+    parsers = {(key, client): enum for key, _, (client, enum) in facts['J']}
+    registrations_by_client = defaultdict(list)
+    for _, ref, (client, dispatcher) in facts['D']:
+        registrations_by_client[client].append((dispatcher,ref))
+    dispatcher_entries = defaultdict(list)
+    for key, ref, (dispatcher, contract) in facts['N']:
+        dispatcher_entries[dispatcher,contract].append((key,ref))
+    callbacks = defaultdict(list)
+    for key, ref, (dispatcher, packet, target) in facts['F']:
+        if target in nodes:
+            callbacks[dispatcher,packet].append((key,ref,nodes[target]))
+    responses = defaultdict(list)
+    for key, ref, (packet, target, arg) in facts['P']:
+        for send, codec, _, _ in transport(target,arg,replies):
+            responses[key].append((packet,ref,send,codec))
+
+    def resolve_replies(handler_key,client,codec):
+        result = []
+        for packet,origin,send,encoder in responses[handler_key]:
+            if encoder!=codec:
+                continue
+            options = {}
+            for key, receive, (owner, contract) in facts['H']:
+                if owner!=client or parsers.get((key,owner))!=packet.rsplit('.',1)[0]:
+                    continue
+                for dispatcher,registration in registrations_by_client[client]:
+                    for entry,entry_ref in dispatcher_entries[dispatcher,contract]:
+                        reached = set(forwarded(entry,'0'))
+                        for hook,case,callback in callbacks[dispatcher,packet]:
+                            if (hook,'0') not in reached:
+                                continue
+                            ref=location(callback)
+                            options[receive['file'],receive['line'],case['file'],case['line'],ref['file'],ref['line']] = dict(
+                                receive=receive, clientRegistration=registration, dispatcher=entry_ref, clientCase=case,
+                                callback=ref, method=callback['name'])
+            reply = dict(packet=packet.rsplit('.',1)[1],origin=origin,send=send)
+            if len(options)==1:
+                reply.update(next(iter(options.values())))
+            else:
+                reply['unresolved'] = ('Có nhiều callback nhận phản hồi cùng khớp.' if options else
+                                       'Chưa nối được dispatcher đã đăng ký hoặc callback của gói phản hồi.')
+            result.append(reply)
+        return result
+
     for key, origin, (packet, target, arg) in facts['P']:
-        paths = transport(target,arg)
+        paths = transport(target,arg,sends)
         if not paths:
             continue
         endpoints = {}
-        for send, codec, send_issues in paths:
+        for send, codec, send_issues, client in paths:
             for entries in servers.values():
                 for route, entry, registration, dispatch, peek, handler, router_issues in entries:
                     if codec != peek[1] or codec.rsplit('.',1)[0] != packet.rsplit('.',2)[0]:
                         continue
                     for case, method in switches[handler, packet]:
-                        endpoints[send['file'],send['line'],route['file'],route['line'],case['file'],case['line']] = (
-                            send,route,entry,registration,dispatch,peek[0],case,method,send_issues,router_issues)
+                        endpoints[send['file'],send['line'],route['file'],route['line'],case['file'],case['line'],client] = (
+                            send,route,entry,registration,dispatch,peek[0],case,method,send_issues,router_issues,client,codec)
         name = packet.rsplit('.',1)[1]
         item = dict(packet=name, origin=origin, send=paths[0][0], sendIssues=paths[0][2],
                     runtime='Cần lượt chạy để xác nhận URL kết nối, gói tin được gửi, phiên phía máy chủ và phản hồi.')
         if len(endpoints)==1:
-            send, route, entry, registration, dispatch, decode, case, method, send_issues, router_issues = next(iter(endpoints.values()))
+            send, route, entry, registration, dispatch, decode, case, method, send_issues, router_issues, client, codec = next(iter(endpoints.values()))
+            method_key = method['key']
             item.update(send=send, entry=location(entry), route=route, registration=registration,
                         dispatch=dispatch, decode=decode, case=case, handler=location(method),
-                        method=method['name'], issues=method['issues'], sendIssues=send_issues, routerIssues=router_issues)
+                        method=method['name'], issues=method['issues'], sendIssues=send_issues, routerIssues=router_issues,
+                        responses=resolve_replies(method_key,client,codec))
         else:
             item['unresolved'] = ('Có nhiều handler hoặc đường gửi WebSocket cùng khớp.' if endpoints else
                                   'Chưa nối được đăng ký máy chủ, bộ giải mã hoặc nhánh xử lý gói tin.')
@@ -223,7 +276,7 @@ class Links:
         flow['javaUnknown'] = unknown
         if sockets:
             flow['websocket'] = list(sockets.values())[:30]
-            for item in flow['websocket']:
+            for item in [*flow['websocket'], *(reply for link in flow['websocket'] for reply in link.get('responses',[]))]:
                 for ref in item.values():
                     if isinstance(ref, dict) and ref['file'] in self.hashes:
                         flow['hashes'][ref['file']] = self.hashes[ref['file']]

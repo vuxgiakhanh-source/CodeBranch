@@ -49,25 +49,39 @@ class BusinessTest(unittest.TestCase):
                 'package org.java_websocket.client; public class WebSocketClient { protected void send(String text){} }',
             'org/java_websocket/server/WebSocketServer.java':
                 'package org.java_websocket.server; public class WebSocketServer {}',
-            'protocol/PacketType.java': 'package protocol; public enum PacketType { LIST, OTHER }',
+            'org/java_websocket/WebSocket.java':
+                'package org.java_websocket; public interface WebSocket { void send(String wire); }',
+            'protocol/PacketType.java': 'package protocol; public enum PacketType { LIST, LIST_OK, OTHER }',
             'protocol/Packet.java': 'package protocol; public class Packet { public static Packet of(PacketType type){return new Packet();} }',
             'protocol/Codec.java': 'package protocol; public class Codec { public static String encode(Packet p){return "";} '
                                    'public static PacketType peekType(String input){return PacketType.LIST;} }',
-            'demo/Client.java': 'package demo; import org.java_websocket.client.WebSocketClient; import protocol.*; '
-                                 'public class Client extends WebSocketClient { public void send(Packet p){send(Codec.encode(p));} }',
+            'demo/Client.java': 'package demo; import org.java_websocket.client.WebSocketClient; import protocol.*; import java.util.*; '
+                                'public class Client extends WebSocketClient { private final List<Raw> handlers=new ArrayList<>(); '
+                                'public void addHandler(Raw handler){handlers.add(handler);} '
+                                'public void send(Packet p){send(Codec.encode(p));} '
+                                'public void onMessage(String wire){PacketType type=PacketType.valueOf(wire); '
+                                'for(Raw handler:handlers)handler.onPacketReceived(type,null,null);} } '
+                                'interface Raw { void onPacketReceived(PacketType type,Object payload,String id); } '
+                                'interface Events { default void onListed(){} } '
+                                'class Dispatcher implements Raw { private final List<Events> listeners=new ArrayList<>(); '
+                                'public void onPacketReceived(PacketType type,Object payload,String id){dispatch(type);} '
+                                'void dispatch(PacketType type){switch(type){case LIST_OK -> listeners.forEach(Events::onListed); default -> {}}} }',
             'demo/View.java': 'package demo; import protocol.*; public class View { private final Client client=new Client(); '
-                               'public void load(){client.send(Packet.of(PacketType.LIST));} }',
+                              'private final Dispatcher dispatcher=new Dispatcher(); '
+                              'public void load(){client.addHandler(dispatcher);client.send(Packet.of(PacketType.LIST));} }',
             'demo/Server.java': 'package demo; import protocol.*; import java.util.*; import org.java_websocket.server.WebSocketServer; '
+                                'import org.java_websocket.WebSocket; '
                                 'public class Server extends WebSocketServer { private final Router router=new Router(); '
                                 'public Server(){router.register(new Handler());} '
-                                'public void onMessage(Object connection,String wire){router.route(connection,wire);} } '
+                                'public void onMessage(WebSocket connection,String wire){router.route(new Session(),wire);} } '
                                 'class Router { Handler handler; void register(Handler h){handler=h;} '
-                                'void route(Object connection, String wire){ PacketType type; type=Codec.peekType(wire); '
-                                'if(handler.supports(type))handler.handle(connection,type); } } '
+                                'void route(Session session, String wire){ PacketType type; type=Codec.peekType(wire); '
+                                'if(handler.supports(type))handler.handle(session,type); } } '
                                 'class Handler { private final Set<PacketType> supported=EnumSet.of(PacketType.LIST); '
                                 'boolean supports(PacketType type){return supported.contains(type);} '
-                                'void handle(Object connection, PacketType type){switch(type){case LIST -> list(); case OTHER -> other();}} '
-                                'void list(){} void other(){} }',
+                                'void handle(Session session, PacketType type){switch(type){case LIST -> list(session); default -> {}}} '
+                                'void list(Session session){session.send(Packet.of(PacketType.LIST_OK));} } '
+                                'class Session { WebSocket connection; void send(Packet packet){connection.send(Codec.encode(packet));} }',
         }
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -83,11 +97,54 @@ class BusinessTest(unittest.TestCase):
             [link] = flow['websocket']
             self.assertEqual((link['packet'], link['method']), ('LIST', 'list'))
             self.assertIn('Cần lượt chạy', link['runtime'])
+            [reply] = link['responses']
+            self.assertEqual((reply['packet'], reply['method']), ('LIST_OK', 'onListed'))
+            view_source = root/'src/main/java/demo/View.java'
+            view_source.write_text(sources['demo/View.java'].replace('client.addHandler(dispatcher);',''), encoding='utf-8')
+            without_dispatcher = next(f for f in javafx_flows(root, names) if f['fn']=='load')
+            [unbound_reply] = without_dispatcher['websocket'][0]['responses']
+            self.assertIn('dispatcher', unbound_reply['unresolved'])
+            self.assertNotIn('callback', unbound_reply)
             server_file = root/'src/main/java/demo/Server.java'
             server_file.write_text(sources['demo/Server.java'].replace('router.register(new Handler());',''), encoding='utf-8')
             updated = next(f for f in javafx_flows(root, names) if f['fn']=='load')
             self.assertIn('Chưa nối', updated['websocket'][0]['unresolved'])
             self.assertNotIn('handler', updated['websocket'][0])
+
+    def test_spring_reads_qualified_record_patterns_without_hiding_other_errors(self):
+        source = '''
+@RestController
+class Catalog {
+    record ByCode(String code) {}
+    record ByGroup(String group) {}
+    @GetMapping("/good") String good(Object input) {
+        return switch (input) {
+            case Catalog.ByCode(String code) -> readCode(code);
+            case Catalog.ByGroup(String group) -> readGroup(group);
+            default -> "";
+        };
+    }
+    @GetMapping("/broken") String broken(Object input) {
+        return switch (input) {
+            case Catalog.ByCode(String code) -> readCode(code);
+            default -> brokenCall(;
+        };
+    }
+    String readCode(String code) { return code; }
+    String readGroup(String group) { return group; }
+}
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory)/'Catalog.java').write_text(source, encoding='utf-8')
+            with patch.object(server, 'snapshot', {'project': {'key': 'test', 'root': directory}}):
+                result = desktop.DesktopAPI().business_flows('test')
+        flows = {flow['endpoint']: flow['backend'] for flow in result['flows']}
+        good = flows['/good']
+        self.assertEqual([call['name'] for call in good['calls']], ['readCode','readGroup'])
+        self.assertIn('Catalog.ByCode', good['calls'][0]['condition']['code'])
+        self.assertEqual([case['label'] for case in good['cases']], [
+            'case Catalog.ByCode(String code)', 'case Catalog.ByGroup(String group)', 'default'])
+        self.assertTrue(any(gap.get('kind')=='syntax' for gap in flows['/broken']['unresolved']))
 
     def test_orval_query_links_a_unique_adjacent_spring_contract(self):
         frontend = {

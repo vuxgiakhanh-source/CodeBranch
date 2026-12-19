@@ -82,6 +82,7 @@ export function backendOutline(call){
        {id:id('client'),label:client.name+'()',detail:client.file.split('/').at(-1),prose:true,files:[client.file],hint:client.file}],'Từ giao diện'):[]),
      ...topic('guard','Kiểm tra trước',backend.guards.map(step),'Người gọi và quyền'),
      ...topic('rule','Tính toán và quy tắc',rules,rules.length+' hàm'),
+     ...topic('rule','Nhánh record pattern',notes(backend.cases||[],'case')),
      ...topic('rule','Ngoại lệ trong mã',notes(backend.exceptions||[],'exception')),
      ...topic('rule','Chưa nối được',notes(backend.unresolved?.filter(entry=>entry.reason)||[],'unresolved'))],
    right:[
@@ -124,14 +125,18 @@ export function backendRoute(call){
  const first=backend.calls.find(entry=>entry.kind==='service')
  const chain=[]
  const issue=/^exception-(\d+)$/.exec(item)
- const fallback=issue?backend.exceptions?.[Number(issue[1])]?.parent:first?.key
- for(let entry=byKey.get(table?(via||table.calls[0]):issue?fallback:item.replace(/-query$/,'')||fallback);entry;entry=byKey.get(entry.parent))chain.unshift(entry)
+ const branch=/^case-(\d+)$/.exec(item)
+ const pattern=branch&&backend.cases?.[Number(branch[1])]
+ const fallback=issue?backend.exceptions?.[Number(issue[1])]?.parent:pattern?pattern.parent:first?.key
+ const start=table?(via||table.calls[0]):issue||pattern?fallback:item.replace(/-query$/,'')||fallback
+ for(let entry=byKey.get(start);entry;entry=byKey.get(entry.parent))chain.unshift(entry)
  route.push(...chain.map(entry=>({label:{service:'Xử lý',data:'Truy vấn',rule:'Tính toán'}[entry.kind],
    file:entry.target.file,relation:entry.name+'()',ref:entry.target,caller:entry.call})))
  const query=chain.at(-1)
  if(spring&&query?.kind==='data')route.push({label:'Truy vấn',file:query.target.file,relation:query.detail,ref:query.evidence?.[0]||query.target})
  if(table&&chain.length)route.push({label:'Bảng '+table.name,file:table.target.file,relation:table.ops.join(', '),
    ref:table.target,caller:chain.at(-1).target})
+ if(pattern)route.push({label:pattern.label,file:pattern.ref.file,relation:'điều kiện trong switch',ref:pattern.ref})
  return route
 }
 
@@ -143,13 +148,13 @@ export function backendLocations(call){
  const [id]=item.split('@')
  const table=backend.tables.find(entry=>'table-'+entry.name===id)
  if(table)return [...table.uses,table.target,table.ddl].filter(Boolean)
- const note=/^(exception|unresolved|runtime)-(\d+)$/.exec(item)
+ const note=/^(exception|case|unresolved|runtime)-(\d+)$/.exec(item)
  if(note){
-   const entry=backend[note[1]==='exception'?'exceptions':note[1]]?.[Number(note[2])]
+   const entry=backend[({exception:'exceptions',case:'cases'})[note[1]]||note[1]]?.[Number(note[2])]
    return entry?[entry.ref||entry,entry.handler,entry.declaration].filter(Boolean):[]
  }
  const entry=[...backend.calls,...backend.guards].find(value=>value.key===item.replace(/-query$/,''))
- return entry?[entry.target,entry.call,...entry.evidence||[]]:[]
+ return entry?[entry.target,entry.call,entry.condition,...entry.evidence||[]].filter(Boolean):[]
 }
 
 export function latestLiveWrite(items,now=Date.now()){
@@ -166,8 +171,10 @@ export function latestLiveWrite(items,now=Date.now()){
 }
 
 // Every file whose change can alter this diagram, including the Java and Python calls it opens into.
+export const websocketReplyRefs=reply=>[reply.origin,reply.send,reply.receive,reply.clientRegistration,
+ reply.dispatcher,reply.clientCase,reply.callback].filter(Boolean)
 export const websocketRefs=link=>[link.origin,link.send,link.entry,link.route,link.decode,
- link.registration,link.dispatch,link.case,link.handler].filter(Boolean)
+ link.registration,link.dispatch,link.case,link.handler,...(link.responses||[]).flatMap(websocketReplyRefs)].filter(Boolean)
 
 export function flowFiles(f){
  const nested=(calls=[])=>calls.flatMap(call=>[call.target?.file,...nested(call.children)])

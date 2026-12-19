@@ -68,7 +68,12 @@ class JavaLinks extends TreePathScanner<Void, Void> {
                     annotations.stream().anyMatch(a->a.getAnnotationType().toString().equals("Override")))
                     emit("I",line(m),"listener");
             }
-            if(protocol)packetSupport(m);
+            if(protocol) {
+                packetSupport(m);
+                if(m.getName().contentEquals("onPacketReceived")&&m.getParameters().size()==3&&currentClass!=null)
+                    for(var contract:currentClass.getImplementsClause())
+                        emit("N",line(m),qualified(methodPath),qualified(new TreePath(methodPath.getParentPath(),contract)));
+            }
             scan(m.getBody(),v);
         } else if (protocol && m.getBody()!=null && websocketClass("server.WebSocketServer")) scan(m.getBody(),v);
         callback = old;
@@ -89,6 +94,14 @@ class JavaLinks extends TreePathScanner<Void, Void> {
         var element=trees.getElement(path);
         return element instanceof TypeElement type ? type.getQualifiedName().toString() :
             element!=null && element.getEnclosingElement() instanceof TypeElement type ? type.getQualifiedName().toString() : "";
+    }
+    String declaredType(TreePath path){
+        var type=trees.getTypeMirror(path);
+        return type==null?"":type.toString();
+    }
+    boolean importedType(String declared,String qualified){
+        return declared.equals(qualified)||qualified.endsWith("."+declared)&&unit.getImports().stream()
+            .anyMatch(item->item.getQualifiedIdentifier().toString().equals(qualified));
     }
     String methodKey(TreePath path) {
         var element=trees.getElement(path);
@@ -155,7 +168,26 @@ class JavaLinks extends TreePathScanner<Void, Void> {
            websocketClass("client.WebSocketClient")){
             String type=qualified(new TreePath(getCurrentPath(),codec));
             int i=parameter(codec.getArguments().get(0));
-            if(i>=0&&!type.isEmpty())emit("W",line(call),i,type);
+            if(i>=0&&!type.isEmpty())emit("W",line(call),i,type,qualified(methodPath));
+        }
+        if(name.equals("send")&&!receiver.isEmpty()&&args.size()==1&&
+           args.get(0) instanceof MethodInvocationTree codec&&callName(codec).equals("encode")&&codec.getArguments().size()==1&&
+           currentClass.getMembers().stream().anyMatch(member->member instanceof VariableTree variable&&
+               variable.getName().contentEquals(receiver)&&importedType(variable.getType().toString(),"org.java_websocket.WebSocket"))){
+            String type=qualified(new TreePath(getCurrentPath(),codec));
+            int i=parameter(codec.getArguments().get(0));
+            if(i>=0&&!type.isEmpty())emit("O",line(call),i,type);
+        }
+        if(websocketClass("client.WebSocketClient")&&currentMethod.getName().contentEquals("onMessage")){
+            if(name.equals("valueOf")&&qualified(getCurrentPath()).endsWith(".PacketType"))
+                emit("J",line(call),qualified(methodPath),qualified(getCurrentPath()));
+            if(name.equals("onPacketReceived")&&call.getMethodSelect() instanceof MemberSelectTree select&&args.size()==3)
+                emit("H",line(call),qualified(methodPath),declaredType(new TreePath(new TreePath(getCurrentPath(),select),select.getExpression())));
+        }
+        if(name.equals("addHandler")&&call.getMethodSelect() instanceof MemberSelectTree select&&args.size()==1){
+            String client=declaredType(new TreePath(new TreePath(getCurrentPath(),select),select.getExpression()));
+            String dispatcher=declaredType(new TreePath(getCurrentPath(),args.get(0)));
+            if(!client.isEmpty()&&!dispatcher.isEmpty())emit("D",line(call),client,dispatcher);
         }
         if(websocketClass("server.WebSocketServer")){
             var ownerType=qualified(methodPath);
@@ -205,6 +237,18 @@ class JavaLinks extends TreePathScanner<Void, Void> {
             for(var label:n.getExpressions()){
                 String constant=enumConstant(new TreePath(getCurrentPath(),label));
                 if(!constant.isEmpty()&&!target.isEmpty())emit("K",line(n),qualified(methodPath),constant,target);
+            }
+        }
+        if(protocol&&currentMethod!=null&&parent instanceof SwitchTree dispatch&&
+           parameter(dispatch.getExpression() instanceof ParenthesizedTree expr?expr.getExpression():dispatch.getExpression())==0&&
+           branch instanceof ExpressionStatementTree expression&&expression.getExpression() instanceof MethodInvocationTree call&&
+           callName(call).equals("forEach")&&call.getArguments().size()==1&&call.getArguments().get(0) instanceof MemberReferenceTree callback){
+            var invocation=new TreePath(new TreePath(getCurrentPath(),branch),call);
+            var reference=new TreePath(invocation,callback);
+            var target=methodKey(reference);
+            if(!target.isEmpty())for(var label:n.getExpressions()){
+                String constant=enumConstant(new TreePath(getCurrentPath(),label));
+                if(!constant.isEmpty())emit("F",line(n),qualified(methodPath),constant,target);
             }
         }
         return super.visitCase(n,v);

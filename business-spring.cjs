@@ -186,26 +186,39 @@ function queryFor(index,owner,methodName,node){
    missing:table?[]:['Chưa thấy @Table rõ ràng trên entity của repository.']}
 }
 
-function springBackend(javaFiles,sqlFiles,parse,read,hasLombokConfig=()=>false){
+function springBackend(javaFiles,sqlFiles,parse,read,hasLombokConfig=()=>false,recordCases=()=>[]){
  const index=indexJava(javaFiles,parse,hasLombokConfig),migrations=migrationIndex(sqlFiles,read),memo=new Map()
  return route=>{
    const id=route.handler.file+':'+route.handler.line
    if(memo.has(id))return memo.get(id)
    const owner=one([...index.classes.values()].flat().filter(cls=>cls.file===route.handler.file&&cls.short===route.owner))
    const method=one(owner?.methods.filter(m=>m.name===route.name&&field(m.node,'name').startPosition.row+1===route.handler.line))
-   const calls=[],tables=new Map(),unresolved=new Map(),runtime=new Map(),exceptions=[],files=new Set([route.handler.file])
+   const calls=[],tables=new Map(),unresolved=new Map(),runtime=new Map(),exceptions=[],cases=new Map(),files=new Set([route.handler.file])
    let truncated=false
    function gap(call,reason,kind){
      unresolved.set(call.file+':'+call.line+':'+call.code,{...call,reason,kind})
    }
    function walk(cls,current,parent,depth,ancestors,inheritedCatch){
      if(!current.body)return
-     if(current.node.hasError()){
+     const patterns=recordCases(cls.file).filter(({label})=>label.startIndex>=current.body.startIndex&&label.endIndex<=current.body.endIndex)
+     const recovered=node=>{
+       if(node.isMissing())return false
+       if(!node.hasError())return true
+       if(patterns.some(({label})=>node.id===label.id))return true
+       return node.type!=='ERROR'&&node.children.length>0&&node.children.every(recovered)
+     }
+     if(!recovered(current.node)){
        gap(ref(cls.file,current.node),'Cú pháp Java chưa đọc được trong thân hàm. Đã giữ vị trí khai báo.', 'syntax')
        return
      }
      if(depth>7||calls.length>=95){truncated=true;return}
      if(ancestors.has(current.node.id))return
+     for(const block of new Map(patterns.map(({label})=>[label.parent.parent.id,label.parent.parent])).values()){
+       for(const rule of children(block,'switch_rule')){
+         const label=children(rule,'switch_label')[0]
+         if(label)cases.set(cls.file+':'+label.startIndex,{label:label.text,ref:ref(cls.file,rule),parent})
+       }
+     }
      const visited=new Set([...ancestors,current.node.id])
      const declared=children(current.node,'throws')[0]
      if(declared)exceptions.push({label:declared.text,ref:ref(cls.file,declared),parent,
@@ -272,8 +285,14 @@ function springBackend(javaFiles,sqlFiles,parse,read,hasLombokConfig=()=>false){
        if(calls.length>=95){truncated=true;break}
        const receiver=field(invocation,'object'),methodName=name(invocation),args=list(field(invocation,'arguments'))
        const location=ref(cls.file,invocation)
+       if(patterns.some(({pattern})=>invocation.startIndex>=pattern.startIndex&&invocation.endIndex<=pattern.endIndex))continue
+       let condition
        let branch=inheritedCatch
        for(let ancestor=invocation.parent;ancestor&&ancestor.id!==current.body.id;ancestor=ancestor.parent){
+         if(!condition&&ancestor.type==='switch_rule'){
+           const label=children(ancestor,'switch_label')[0]
+           if(label)condition=ref(cls.file,label)
+         }
          if(catches.has(ancestor.id)){branch=catches.get(ancestor.id);break}
        }
        const type=typeOf(receiver)||(/^[A-Z]\w*$/.test(receiver?.text||'')?receiver.text:null)
@@ -323,7 +342,7 @@ function springBackend(javaFiles,sqlFiles,parse,read,hasLombokConfig=()=>false){
        if(!target&&!inherited&&!accessor){gap(location,candidates.length>1?'Chưa phân biệt được overload.':'Chưa có khai báo duy nhất trong kiểu '+targetOwner.short+'.');continue}
        const kind=targetOwner.entityType?'data':accessor||targetOwner===cls||targetOwner.short.endsWith('Scope')?'rule':'service'
        const entry={key:'java-'+calls.length,parent,depth,kind,name:methodName,owner:targetOwner.short,call:location,
-         target:ref(targetOwner.file,target?.node||accessor?.node||targetOwner.node),tables:[],branch}
+         target:ref(targetOwner.file,target?.node||accessor?.node||targetOwner.node),tables:[],branch,condition}
        calls.push(entry)
        files.add(targetOwner.file)
        if(inheritedFrom)entry.detail='Khai báo kế thừa từ '+targetOwner.short+' qua '+inheritedFrom.short
@@ -364,7 +383,8 @@ function springBackend(javaFiles,sqlFiles,parse,read,hasLombokConfig=()=>false){
    if(route.trigger==='scheduled')runtime.set(id,{...route.decorator,
      reason:'Cần cấu hình và bản ghi chạy để biết lịch hiệu lực, lần kích hoạt và nhánh thực tế.'})
    const result={...route,framework:'Spring',calls,guards:[],tables:[...tables.values()],files:[...files],
-     unresolved:[...unresolved.values()].slice(0,40),runtime:[...runtime.values()].slice(0,30),exceptions:exceptions.slice(0,30),truncated}
+     unresolved:[...unresolved.values()].slice(0,40),runtime:[...runtime.values()].slice(0,30),exceptions:exceptions.slice(0,30),
+     cases:[...cases.values()].slice(0,30),truncated}
    memo.set(id,result)
    return result
  }
