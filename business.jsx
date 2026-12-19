@@ -5,7 +5,7 @@ import {taskItems} from './activity.mjs'
 import {SourceFilePreview} from './business-step.jsx'
 import React,{useState,useEffect,useMemo,useRef} from 'react'
 import {highlightSource} from './engineering.jsx'
-import {isSaved,changeStory,turnProgress,liveHits,backendCall,backendGaps,backendLocations,backendRoute,flowFiles,flowKey,latestLiveWrite,locateWork,projectWrites,shortFile} from './flow-work.mjs'
+import {isSaved,changeStory,turnProgress,liveHits,backendCall,backendGaps,backendLocations,backendRoute,flowFiles,flowKey,latestLiveWrite,locateWork,projectWrites,shortFile,websocketRefs} from './flow-work.mjs'
 import {ArrowLeft,GitBranch,CodeXml,Globe,Boxes,Monitor,Eye,Network,GraduationCap,UserRound,Sparkles} from 'lucide-react'
 const fileName=p=>p.split('/').at(-1)
 const dependencyKey=edge=>['dependency',edge.parent,edge.target,edge.line].join(':')
@@ -106,6 +106,13 @@ export function Diagram({f,hits,sequence,sequenceLayout,step:given,onStep,initia
    refs['java-ok']=later(text=>/thành công$/.test(text))
    refs['java-fail']=later(text=>/báo lỗi$/.test(text))
    refs['java-callbacks']=later(text=>!/(thành công|báo lỗi)$/.test(text))
+   for(const [i,link] of (f.websocket||[]).entries()){
+     refs['ws-'+i]=[...websocketRefs(link),...(link.sendIssues||[]).map(issue=>({...issue,file:link.send.file}))]
+     refs['ws-'+i+'-route']=[link.entry,link.route,link.decode,link.registration,link.dispatch,
+       ...(link.routerIssues||[]).map(issue=>({...issue,file:link.dispatch.file}))]
+     refs['ws-'+i+'-handler']=[link.case,link.handler,...(link.issues||[]).map(issue=>({...issue,file:link.handler.file}))]
+   }
+   refs.websocket=f.websocket?.flatMap(websocketRefs)
  }
  const errors=new Map()
  function errorRefs(target,issues){
@@ -129,7 +136,7 @@ export function Diagram({f,hits,sequence,sequenceLayout,step:given,onStep,initia
  indexCalls(f.javaCalls||f.pythonCalls||[])
  if(f.javafx)refs['java-errors']=[...errors.values()]
  f.parts?.forEach((part,i)=>{
-   refs['part'+i]=[part.usage,part.source]
+   refs['part'+i]=[part.usage,part.source,part.routeBinding,part.routeLookup]
    for(const field of part.fields)refs['part'+i+'-'+field.key]=[field.where,part.usage]
  })
  const locationsFor=key=>{
@@ -208,6 +215,16 @@ export function Diagram({f,hits,sequence,sequenceLayout,step:given,onStep,initia
      {label:edge.caller+'()',file:edge.call.file},
      {label:edge.name+'()',file:edge.target.file,relation:'gọi hàm'}
    ]
+   const socket=/^ws-(\d+)/.exec(key)
+   const link=socket&&f.websocket?.[Number(socket[1])]
+   if(link)route=[
+     {label:'Nơi tạo yêu cầu',file:link.origin.file,ref:link.origin},
+     {label:'Gửi gói '+link.packet,file:link.send.file,ref:link.send,relation:'mã hóa và gửi WebSocket'},
+     ...(link.handler?[
+       {label:'Máy chủ nhận và định tuyến',file:link.route.file,ref:link.route,relation:'qua WebSocket'},
+       {label:link.method+'()',file:link.handler.file,ref:link.handler,relation:'khớp mã gói đã đăng ký'},
+     ]:[])
+   ]
    const branch=/^part(\d+)/.exec(key)
    const component=branch?f.parts[Number(branch[1])]:null
    const files=[...new Set([...locations.map(r=>r.file),component?.target,dependency?.target,...(inside&&!inside.item?inside.backend.files:[]),...(route||[]).map(node=>node.file)].filter(Boolean))]
@@ -254,6 +271,15 @@ export function Diagram({f,hits,sequence,sequenceLayout,step:given,onStep,initia
  const Stage=sideDetails?React.Fragment:'div'
  const stageProps=sideDetails?{}:{className:'map-stage','data-details-open':open}
  const view=<>
+ {f.websocket?.length>0&&<div className="drill-bar">
+   <details className="backend-evidence-list"><summary>Cần chạy thật · WebSocket</summary>
+     <ul>{[...new Set(f.websocket.map(link=>link.runtime))].map(reason=><li key={reason}>{reason}</li>)}</ul>
+   </details>
+   {f.websocket.some(link=>link.unresolved)&&<details className="backend-evidence-list"><summary>Vị trí chưa nối · WebSocket</summary>
+     <ul>{f.websocket.map((link,i)=>link.unresolved&&<li key={i}><button onClick={()=>show('ws-'+i,link.packet)}>
+       {link.packet} · {link.unresolved}</button></li>)}</ul>
+   </details>}
+ </div>}
  {!opened&&f.sourceGroups?.some(group=>group.rows.some(row=>row.http?.runtime?.length||row.unresolved))&&
    <div className="drill-bar">
      {['unresolved','runtime'].map(kind=>{

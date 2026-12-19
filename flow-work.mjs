@@ -166,10 +166,14 @@ export function latestLiveWrite(items,now=Date.now()){
 }
 
 // Every file whose change can alter this diagram, including the Java and Python calls it opens into.
+export const websocketRefs=link=>[link.origin,link.send,link.entry,link.route,link.decode,
+ link.registration,link.dispatch,link.case,link.handler].filter(Boolean)
+
 export function flowFiles(f){
  const nested=(calls=[])=>calls.flatMap(call=>[call.target?.file,...nested(call.children)])
  return new Set([f.file,f.api?.file,f.registration?.file,f.backend?.handler.file,f.backend?.registration?.file,
-   ...(f.edges||[]).map(edge=>edge.target),...backendFiles(f),...nested(f.javaCalls),...nested(f.pythonCalls)].filter(Boolean))
+   ...(f.edges||[]).map(edge=>edge.target),...backendFiles(f),...nested(f.javaCalls),...nested(f.pythonCalls),
+   ...(f.websocket||[]).flatMap(link=>websocketRefs(link).map(ref=>ref.file))].filter(Boolean))
 }
 // Recent writes on this diagram, shown even while the view itself is pinned to an earlier step.
 export function liveHits(f,writes,prefix=''){

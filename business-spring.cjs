@@ -72,7 +72,8 @@ function indexJava(javaFiles,parse,hasLombokConfig){
      const bean=stereotypes.some(type=>annotationIs(node,'org.springframework.stereotype.'+type)||
        annotationIs(node,'org.springframework.context.annotation.'+type))
      const implementsList=list(children(children(node,'super_interfaces')[0],'type_list')[0]).map(type=>type.text)
-     const info={file,node,pkg,imports,short,fields,methods,accessors,bean,implementsList,
+     const superclass=children(node,'superclass')[0]?.firstNamedChild?.text
+     const info={file,node,pkg,imports,short,fields,methods,accessors,bean,implementsList,superclass,
        entityType:list(children(repository,'type_arguments')[0])[0]?.text}
      add(classes,qualified,info)
      const entity=annotation(node,'Entity'),table=annotation(node,'Table'),tableName=string(argument(table,'name'))
@@ -112,7 +113,23 @@ function indexJava(javaFiles,parse,hasLombokConfig){
      if(contract)add(implementations,contract,cls)
    }
  }
- return {classes,entities,tables,advice,resolve,implementations}
+ const parent=cls=>resolve(cls,cls.superclass)
+ function lookup(owner,method,arity){
+   const candidates=cls=>cls.methods.filter(methodInfo=>methodInfo.name===method&&methodInfo.params.length===arity)
+   const direct=candidates(owner)
+   if(direct.length||owner.entityType||!owner.superclass)return {owner,candidates:direct}
+   const seen=new Set([owner])
+   for(let ancestor=parent(owner);ancestor&&!seen.has(ancestor);ancestor=parent(ancestor)){
+     seen.add(ancestor)
+     const inherited=candidates(ancestor).filter(info=>{
+       const modifiers=children(info.node,'modifiers')[0]?.text||''
+       return !/\bprivate\b/.test(modifiers)&&(owner.pkg===ancestor.pkg||/\b(?:public|protected)\b/.test(modifiers))
+     })
+     if(inherited.length)return {owner:ancestor,candidates:inherited}
+   }
+   return {owner,candidates:direct}
+ }
+ return {classes,entities,tables,advice,resolve,implementations,lookup}
 }
 
 function migrationIndex(files,read){
@@ -219,15 +236,37 @@ function springBackend(javaFiles,sqlFiles,parse,read,hasLombokConfig=()=>false){
      }
      const params=new Map(current.params.map(p=>[name(p),field(p,'type')?.text]))
      const locals=nodes(current.body,'local_variable_declaration')
-     function typeOf(node){
+     function qualifiedType(owner,type){
+       const raw=typeName(type)
+       const declared=index.resolve(owner,raw)
+       return owner.imports.get(raw)||(declared?.pkg?declared.pkg+'.'+declared.short:raw)
+     }
+     function typeOf(node,depth=0){
        if(!node)return
+       if(depth>5)return
        if(node.type.endsWith('integer_literal'))return 'int'
        if(node.type==='string_literal')return 'String'
+       if(node.type==='method_invocation'){
+         const receiver=field(node,'object')
+         const owner=!receiver||receiver.text==='this'?cls:
+           index.resolve(cls,typeOf(receiver,depth+1)||(/^[A-Z]\w*$/.test(receiver.text)?receiver.text:null))
+         if(!owner)return
+         const args=list(field(node,'arguments'))
+         const lookup=index.lookup(owner,name(node),args.length)
+         const target=overload(lookup,args.map(arg=>typeOf(arg,depth+1)))
+         return target&&qualifiedType(lookup.owner,field(target.node,'type')?.text)
+       }
        if(node.type==='field_access'&&field(node,'object')?.text==='this')return cls.fields.get(field(node,'field')?.text)
        if(node.type!=='identifier')return
        const bindings=locals.filter(local=>local.startIndex<node.startIndex&&children(local,'variable_declarator').some(decl=>name(decl)===node.text))
        if(bindings.length)return one(bindings)&&field(bindings[0],'type')?.text
        return params.get(node.text)||cls.fields.get(node.text)
+     }
+     function overload(lookup,args){
+       const types=method=>method.params.map(param=>field(param,'type')?.text)
+       const exact=args.every(Boolean)&&lookup.candidates.filter(method=>types(method).every((type,i)=>
+         qualifiedType(lookup.owner,type)===qualifiedType(cls,args[i])))
+       return one(exact)||one(lookup.candidates.filter(method=>types(method).every((type,i)=>compatible(args[i],type))))
      }
      for(const invocation of nodes(current.body,'method_invocation').sort((a,b)=>a.endIndex-b.endIndex)){
        if(calls.length>=95){truncated=true;break}
@@ -254,8 +293,11 @@ function springBackend(javaFiles,sqlFiles,parse,read,hasLombokConfig=()=>false){
          files.add(targetOwner.file)
          continue
        }
-       const candidates=targetOwner.methods.filter(m=>m.name===methodName&&m.params.length===args.length)
-       let target=one(candidates.filter(m=>m.params.every((p,i)=>compatible(typeOf(args[i]),field(p,'type')?.text))))
+       const lookup=index.lookup(targetOwner,methodName,args.length)
+       const inheritedFrom=lookup.owner!==targetOwner?targetOwner:null
+       targetOwner=lookup.owner
+       const {candidates}=lookup
+       let target=overload(lookup,args.map(arg=>typeOf(arg)))
        let interfaceMethod
        if(target&&!target.body&&targetOwner.node.type==='interface_declaration'&&!targetOwner.entityType){
          const implementation=one(index.implementations.get(targetOwner))
@@ -284,6 +326,7 @@ function springBackend(javaFiles,sqlFiles,parse,read,hasLombokConfig=()=>false){
          target:ref(targetOwner.file,target?.node||accessor?.node||targetOwner.node),tables:[],branch}
        calls.push(entry)
        files.add(targetOwner.file)
+       if(inheritedFrom)entry.detail='Khai báo kế thừa từ '+targetOwner.short+' qua '+inheritedFrom.short
        if(interfaceMethod){
          entry.detail='Cài đặt Spring duy nhất tìm thấy trong nguồn'
          entry.evidence=[interfaceMethod]

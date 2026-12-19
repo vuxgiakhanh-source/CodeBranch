@@ -22,8 +22,21 @@ function javaRows(edges,controllerFile,depth=0){
 function javaGroups(flow){
  const file=flow.signature.file,outcome=edge=>/thành công$/.test(edge.context||'')?'success':/báo lỗi$/.test(edge.context||'')?'failure':'request'
  const of=kind=>javaRows(flow.javaCalls.filter(edge=>outcome(edge)===kind),file)
+ const sockets=(flow.websocket||[]).flatMap((link,i)=>{
+   const key='ws-'+i
+   return [{from:2,to:3,label:link.packet,key,network:true,note:link.unresolved||'Gói tin xác định từ mã',
+     issues:link.sendIssues,work:{files:[link.send.file,link.origin.file],fn:'send'}},
+     ...(link.handler?[
+       {from:3,to:3,key:key+'-route',label:'Giải mã và định tuyến',note:link.dispatch.file.split('/').at(-1)+' · dòng '+link.dispatch.line,
+         issues:link.routerIssues,work:{files:[link.dispatch.file],fn:'route'}},
+       {from:3,to:4,key:key+'-handler',label:link.method+'()',note:link.handler.file.split('/').at(-1),
+         issues:link.issues,work:{files:[link.handler.file],fn:link.method}}
+     ]:[])
+   ]
+ })
  return [{kind:'request',rows:[
    {from:0,to:1,label:flow.fn+'()',key:'bridge',issues:flow.signature.issues,note:flow.dynamic?'Dòng '+flow.signature.line:flow.request.code,work:{files:[file],fn:flow.fn}},...of('request')]},
+   {kind:'request',block:'websocket',rows:sockets},
    {kind:'success',block:'async',title:'Nếu tác vụ bất đồng bộ thành công',rows:of('success')},
    {kind:'failure',block:'async',title:'Nếu tác vụ bất đồng bộ báo lỗi',rows:of('failure')}
  ].filter(group=>group.rows.length)
@@ -251,7 +264,9 @@ function SequenceFlow({flow,hits,show,pick,layout,call,rules}){
  ]:flow.javafx?[
    [flow.entry==='initialize'?'Khởi tạo':flow.dynamic?'Sự kiện Java':'Giao diện FXML',fileName(flow.dynamic?flow.signature.file:flow.file),flow.file],
    [flow.dynamic?'Lớp xử lý':'Controller',flow.controller,flow.signature.file],
-   ['Lớp Java liên quan','Chỉ lời gọi đã nối']
+   ['Lớp Java liên quan','Chỉ lời gọi đã nối'],
+   ...(flow.websocket?.length?[['WebSocket','Nhận và định tuyến phía máy chủ']]:[]),
+   ...(flow.websocket?.some(link=>link.handler)?[['Handler máy chủ','Theo loại gói đăng ký']]:[])
  ]:flow.bridge?[
    ['JavaScript',fileName(flow.file),flow.file],
    ['pywebview','js_api',flow.registration.file],
@@ -297,7 +312,7 @@ function SequenceFlow({flow,hits,show,pick,layout,call,rules}){
  ]
  const select=({key,label,from,to,network,reply})=>show(key,label.replace(/^\d+\. /,''),[...new Set([from,to])].map((i,index)=>({
    label:lanes[i][0],detail:lanes[i][1],file:lanes[i][2],
-   relation:index?(network?(reply?'phản hồi HTTP':'gửi HTTP'):(reply?'trả kết quả':'gọi hàm')):undefined
+   relation:index?(network?(key.startsWith('ws-')?'gửi WebSocket':reply?'phản hồi HTTP':'gửi HTTP'):(reply?'trả kết quả':'gọi hàm')):undefined
  })))
  if(layout==='cards')return <div className="execution-cards">
    <div className="execution-card-title">
@@ -315,7 +330,7 @@ function SequenceFlow({flow,hits,show,pick,layout,call,rules}){
            <span className="execution-order">{step?.[1]}</span>
            <Icon className="execution-icon" aria-hidden="true"/>
            <span className="execution-label"><strong>{step?.[2]||row.label}</strong><small>{row.note||source}</small></span>
-           <span className="execution-type">{row.network?'HTTP':row.reply?'Trả kết quả':'Lời gọi'}</span>
+           <span className="execution-type">{row.network?(row.key.startsWith('ws-')?'WebSocket':'HTTP'):row.reply?'Trả kết quả':'Lời gọi'}</span>
          </button>
        </li>
      })}</ol>

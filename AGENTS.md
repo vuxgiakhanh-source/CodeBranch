@@ -17,7 +17,7 @@
 
 ## Bàn giao gần nhất
 
-19/12/2026 xem mục TanStack Start và mục chốt thay đổi cuối CONTEXTS.md. Đã xác minh `/bills` đến Spring và bốn bảng trên bản nguồn. Còn truy vết `Visit.getId()` kế thừa, bằng chứng chạy thật và kiểm tra bản đóng gói. Build, 81 test JS và 47 test Python đạt.
+19/12/2026 xem Nối PhoneStack, overload Export và WebSocket cuối CONTEXTS.md. Đã xác minh 9 tuyến PhoneStack, hai chữ ký Export và đường gửi WebSocket tới handler. Khi nối mạng tĩnh cần codec, loại gói và đăng ký máy chủ khớp. Còn phản hồi WebSocket, record pattern/phụ thuộc Lena và bằng chứng chạy thật. Build, 81 test JS, 53 test Python và desktop smoke đạt.
 
 ## Làm việc với người dùng
 

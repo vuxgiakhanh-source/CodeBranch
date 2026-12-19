@@ -4,19 +4,111 @@ from unittest.mock import patch
 import desktop,server
 
 class BusinessTest(unittest.TestCase):
+    def test_tanstack_layout_joins_only_the_stack_for_the_matching_route_id(self):
+        files = {
+            'package.json': '{"dependencies":{"react":"1","@tanstack/react-router":"1"}}',
+            'routes/layout.tsx': 'import {createFileRoute} from "@tanstack/react-router"; import {Stack} from "../stack"; '
+                                 'export const Route=createFileRoute("/_hidden")({component: Stack});',
+            'routes/a.tsx': 'import {createFileRoute} from "@tanstack/react-router"; '
+                            'export const Route=createFileRoute("/_hidden/a/")({loader:()=>loadA()});',
+            'routes/b.tsx': 'import {createFileRoute} from "@tanstack/react-router"; '
+                            'export const Route=createFileRoute("/_hidden/b/")({loader:()=>loadB()});',
+            'stack.tsx': 'import {useMatches} from "@tanstack/react-router"; import {useState} from "react"; '
+                         'import {A} from "./a"; import {B} from "./b"; '
+                         'export function Stack(){const leaf=useMatches({select:(items)=>items.at(-1)}); '
+                         'const [ready,setReady]=useState(()=>leaf?.status==="success"?leaf:undefined); '
+                         'if(leaf?.status==="success")setReady(leaf); const routeId=ready?.routeId; '
+                         'const a={content:(<A/>)}; const b={content:<B/>}; '
+                         'const pages={"/_hidden/a/":[a],"/_hidden/b/":[b]}; return pages[routeId??""]??[];}',
+            'a.tsx': 'export function A(){ taskA(); return <main/>; }',
+            'b.tsx': 'export function B(){ taskB(); return <main/>; }',
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, source in files.items():
+                file = root/name
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text(source, encoding='utf-8')
+            with patch.object(server, 'snapshot', {'project': {'key': 'test', 'root': directory}}):
+                result = desktop.DesktopAPI().business_flows('test')
+        self.assertEqual(result['diagnostics']['notes'], [])
+        for route, screen in (('/a', 'A'), ('/b', 'B')):
+            flow = next(flow for flow in result['flows'] if flow.get('route')==route)
+            self.assertEqual([part['component'] for part in flow['parts']], [screen])
+            self.assertEqual(flow['parts'][0]['routeBinding']['file'], 'stack.tsx')
+            rows = {row['label'] for group in flow['sourceGroups'] for row in group['rows']}
+            self.assertIn('task'+screen, rows)
+            self.assertIn('load'+screen, rows)
+
+    def test_java_websocket_follows_only_the_registered_packet_handler(self):
+        from java_links import java_command
+        if not java_command():
+            self.skipTest('JDK 17+ required for Java source links')
+        sources = {
+            'org/java_websocket/client/WebSocketClient.java':
+                'package org.java_websocket.client; public class WebSocketClient { protected void send(String text){} }',
+            'org/java_websocket/server/WebSocketServer.java':
+                'package org.java_websocket.server; public class WebSocketServer {}',
+            'protocol/PacketType.java': 'package protocol; public enum PacketType { LIST, OTHER }',
+            'protocol/Packet.java': 'package protocol; public class Packet { public static Packet of(PacketType type){return new Packet();} }',
+            'protocol/Codec.java': 'package protocol; public class Codec { public static String encode(Packet p){return "";} '
+                                   'public static PacketType peekType(String input){return PacketType.LIST;} }',
+            'demo/Client.java': 'package demo; import org.java_websocket.client.WebSocketClient; import protocol.*; '
+                                 'public class Client extends WebSocketClient { public void send(Packet p){send(Codec.encode(p));} }',
+            'demo/View.java': 'package demo; import protocol.*; public class View { private final Client client=new Client(); '
+                               'public void load(){client.send(Packet.of(PacketType.LIST));} }',
+            'demo/Server.java': 'package demo; import protocol.*; import java.util.*; import org.java_websocket.server.WebSocketServer; '
+                                'public class Server extends WebSocketServer { private final Router router=new Router(); '
+                                'public Server(){router.register(new Handler());} '
+                                'public void onMessage(Object connection,String wire){router.route(connection,wire);} } '
+                                'class Router { Handler handler; void register(Handler h){handler=h;} '
+                                'void route(Object connection, String wire){ PacketType type; type=Codec.peekType(wire); '
+                                'if(handler.supports(type))handler.handle(connection,type); } } '
+                                'class Handler { private final Set<PacketType> supported=EnumSet.of(PacketType.LIST); '
+                                'boolean supports(PacketType type){return supported.contains(type);} '
+                                'void handle(Object connection, PacketType type){switch(type){case LIST -> list(); case OTHER -> other();}} '
+                                'void list(){} void other(){} }',
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            view = root/'view.fxml'
+            view.write_text('<Button xmlns:fx="http://javafx.com/fxml/1" fx:controller="demo.View" onAction="#load"/>', encoding='utf-8')
+            for name, source in sources.items():
+                file = root/'src/main/java'/name
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text(source, encoding='utf-8')
+            from business_javafx import javafx_flows
+            names = ['view.fxml', *['src/main/java/'+name for name in sources]]
+            flow = next(f for f in javafx_flows(root, names) if f['fn']=='load')
+            [link] = flow['websocket']
+            self.assertEqual((link['packet'], link['method']), ('LIST', 'list'))
+            self.assertIn('Cần lượt chạy', link['runtime'])
+            server_file = root/'src/main/java/demo/Server.java'
+            server_file.write_text(sources['demo/Server.java'].replace('router.register(new Handler());',''), encoding='utf-8')
+            updated = next(f for f in javafx_flows(root, names) if f['fn']=='load')
+            self.assertIn('Chưa nối', updated['websocket'][0]['unresolved'])
+            self.assertNotIn('handler', updated['websocket'][0])
+
     def test_orval_query_links_a_unique_adjacent_spring_contract(self):
         frontend = {
-            'package.json': '{"dependencies":{"@tanstack/react-start":"1","@tanstack/react-router":"1","orval":"1"}}',
+            'package.json': '{"dependencies":{"@tanstack/react-start":"1","@tanstack/react-router":"1","orval":"1","react":"1"}}',
             'orval.config.ts': 'export default {}',
             'src/receipts.tsx': 'import {createFileRoute} from "@tanstack/react-router";\n'
-                                'import {receiptOptions} from "./generated";\n'
+                                'import {loadReceipts} from "./loader"; import {Receipts} from "./screen";\n'
                                 'export const Route=createFileRoute("/receipts")({loader:({context})=>'
-                                'context.queryClient.ensureQueryData(receiptOptions())});',
+                                'context.queryClient.ensureQueryData(loadReceipts()), component: Receipts});',
+            'src/loader.ts': 'import {receiptOptions} from "./generated"; export function loadReceipts(){return receiptOptions();}',
+            'src/screen.tsx': 'import {Summary} from "./screens"; export function Receipts(){return <Summary/>;}',
+            'src/screens.ts': 'export {Summary} from "./summary";',
+            'src/summary.tsx': 'import {useReceipts} from "./generated"; export function Summary(){useReceipts(); return <main/>;}',
             'src/generated.ts': '/**\n * Generated by orval\n * Do not edit manually.\n * Example Receipts API\n */\n'
                                 'import {send as transport} from "./transport";\n'
+                                'import {useQuery as query} from "@tanstack/react-query";\n'
                                 'const url=()=>size ? `/receipts?${size}` : "/receipts";\n'
                                 'const listReceipts=()=>transport(url(),{method:"GET"});\n'
-                                'export const receiptOptions=()=>{ const queryFn=()=>listReceipts(); return {queryFn}; };',
+                                'export const receiptOptions=()=>{ const queryFn=()=>listReceipts(); return {queryFn}; };\n'
+                                'export function useReceipts(): unknown;\n'
+                                'export function useReceipts(){ const opts=receiptOptions(); return query(opts); }',
             'src/transport.ts': 'const base=import.meta.env.VITE_RECEIPT_API;\n'
                                 'export const send=(url: string, options: RequestInit)=>fetch(`${base}${url}`,options);',
         }
@@ -47,7 +139,15 @@ class BusinessTest(unittest.TestCase):
             with patch.object(server, 'snapshot', {'project': {'key': 'test', 'root': str(web)}}):
                 desktop_api = desktop.DesktopAPI()
                 first = desktop_api.business_flows('test')
-                self.assertEqual({row['id']: row['count'] for row in first['diagnostics']['frameworks']}['tanstack-start'], 1)
+                framework_counts = {row['id']: row['count'] for row in first['diagnostics']['frameworks']}
+                self.assertEqual(framework_counts['tanstack-start'], 1)
+                self.assertEqual(framework_counts['react'], 1)
+                [route] = first['flows']
+                requests = [(group['component'], row['label']) for group in route['sourceGroups']
+                            for row in group['rows'] if row.get('http', {}).get('spring')]
+                self.assertEqual(requests, [('loader', 'loadReceipts'), ('Summary', 'useReceipts')],
+                                 [(group['component'], [(row['label'], row.get('unresolved')) for row in group['rows']])
+                                  for group in route['sourceGroups']])
                 http = request(first)
                 self.assertEqual((http['endpoint'], http['spring']['endpoint']), ('/receipts', '/v2/receipts'))
                 self.assertEqual([step['label'] for step in http['querySteps']],
@@ -136,7 +236,7 @@ class BusinessTest(unittest.TestCase):
                                   'export default class Item { refresh(){ this.load(); }\n'
                                   'dialog(){ return Fragment.load({name:"example.app.view.Edit",controller:this}); }\n'
                                   'confirm(){ try { this.load(); } catch (error) { this.fail(error); } finally { this.close(); } }\n'
-                                  'load(){ Api.get("/api/items?period=" + id).catch(error => this.fail(error)); }\n'
+                                  'load(){ Api.get("/api/items/export?period=" + id).catch(error => this.fail(error)); }\n'
                                   'fail(error: Error){ this.model.setProperty("/error", error.message); } }', encoding='utf-8')
             (webapp/'view'/'Edit.fragment.xml').write_text('<core:FragmentDefinition xmlns:core="sap.ui.core">'
                 '<Button press=".confirm"/></core:FragmentDefinition>', encoding='utf-8')
@@ -147,12 +247,13 @@ class BusinessTest(unittest.TestCase):
             java.parent.mkdir(parents=True)
             java.write_text('@RestController @RequestMapping(ItemController.BASE) class ItemController {\n'
                             'static final String BASE = "/api/items";\n'
-                            '@GetMapping public Object list(){ return null; }\n'
+                            '@GetMapping("/export") public Object list(){ return null; }\n'
+                            '@GetMapping("/{id}") public Object item(){ return null; }\n'
                             '@PostMapping public Object create(){ return null; } }', encoding='utf-8')
             with patch.object(server, 'snapshot', {'project': {'key': 'test', 'root': directory}}):
                 result = desktop.DesktopAPI().business_flows('test')
             first, second = (flow for flow in result['flows'] if flow.get('ui5'))
-            [standalone] = [flow for flow in result['flows'] if flow.get('springOnly')]
+            [standalone] = [flow for flow in result['flows'] if flow.get('springOnly') and flow['verb']=='POST']
             self.assertEqual((standalone['verb'], standalone['fn']), ('POST', 'create'))
             self.assertEqual((first['route'], second['route']), ('/items/{id}', '/items/new'))
             self.assertNotEqual(first['fn'], second['fn'])
@@ -161,8 +262,9 @@ class BusinessTest(unittest.TestCase):
             event = next(group for group in first['sourceGroups'] if group['label']=='press → refresh()')
             self.assertEqual(event['rows'][0]['ref']['line'], 3)
             [http] = [row['http'] for row in event['rows'] if 'http' in row]
-            self.assertEqual(http['fetchPath'], '/server/api/items?period={…}')
+            self.assertEqual(http['fetchPath'], '/server/api/items/export?period={…}')
             self.assertEqual(http['spring']['name'], 'list')
+            self.assertFalse(http['ambiguous'])
             self.assertEqual(http['spring']['handler']['file'], java.relative_to(root).as_posix())
             error_rows = [row for row in event['rows'] if row.get('flow', {}).get('part') == 'fail']
             self.assertEqual([row['label'] for row in error_rows], ['.catch()', 'fail()', 'Cập nhật /error'])
@@ -223,10 +325,11 @@ class BusinessTest(unittest.TestCase):
         files = {
             'ItemApi.java': 'package catalog; import outside.External; @RestController class ItemApi { '
                 'private final External external; @GetMapping("/items") Object get(Item item){ '
-                'external.lookup(); item.getClass(); item.getHidden(); '
+                'external.lookup(); item.getClass(); item.getHidden(); item.getId(); item.getPrivateId(); '
                 'ItemView view = ItemView.of(item.getCode(), /* positional comment */ item.getActive()); return view.value(); } }',
-            'Item.java': 'package catalog; import lombok.Getter; @Getter class Item { '
+            'Item.java': 'package catalog; import lombok.Getter; import common.Base; @Getter class Item extends Base { '
                 'private String code; private Boolean active; @Getter(AccessLevel.NONE) private int hidden; }',
+            'Base.java': 'package common; public class Base { public long getId(){return 1L;} private long getPrivateId(){return 0L;} }',
             'ItemView.java': 'package catalog; record ItemView(String value) { '
                 'static ItemView of(String code, Boolean active){ return new ItemView(code); } }',
         }
@@ -242,10 +345,13 @@ class BusinessTest(unittest.TestCase):
             self.assertIn('Lombok', explicit['getCode']['detail'])
             self.assertIn('Lombok', explicit['getActive']['detail'])
             self.assertIn('Java record', explicit['value']['detail'])
+            self.assertEqual(explicit['getId']['target']['file'], 'Base.java')
+            self.assertIn('kế thừa', explicit['getId']['detail'])
             self.assertEqual([entry['code'] for entry in backend['runtime']], ['item.getClass()'])
             unresolved = {entry['code']: entry for entry in backend['unresolved']}
             self.assertEqual(unresolved['external.lookup()']['kind'], 'dependency')
             self.assertIn('item.getHidden()', unresolved)
+            self.assertIn('item.getPrivateId()', unresolved)
 
     def test_tanstack_route_to_generated_sdk_and_nested_fastapi_router(self):
         files = {

@@ -191,8 +191,11 @@ function urlClients(controller,allScripts,parse,routes){
    if(!url?.startsWith('/')||url.startsWith('//'))return {dynamic:true}
    const endpoint=url.split('?')[0]
    const candidates=routes.filter(route=>route.verb===transport.verb&&matchesPath(endpoint,route.endpoint))
+   // A literal Spring mapping wins over a path-variable mapping for the same request.
+   const exact=candidates.filter(route=>route.endpoint===endpoint)
+   const matches=exact.length?exact:candidates
    return {verb:transport.verb,endpoint:url,transport:transport.refs,fetchPath:transport.prefix+url,
-     spring:unique(candidates),ambiguous:candidates.length>1}
+     spring:unique(matches),ambiguous:matches.length>1}
  }
 }
 

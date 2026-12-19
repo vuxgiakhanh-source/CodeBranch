@@ -135,6 +135,10 @@ async function main(){
    return ['','.ts','.tsx','.js','.jsx','/index.ts','/index.tsx','/index.js','/index.jsx']
      .map(ext=>base+ext).find(candidate=>files.has(candidate))
  }
+ function referencedModule(file,statement,edges){
+   const target=linkedModule(file,field(statement,'source')?.text.slice(1,-1))
+   if(target&&(!edges||edges.some(edge=>edge.parent===file&&edge.target===target)))return target
+ }
  function links(file,service){
    const queue=[file,service],seen=new Set(),edges=[]
    while(queue.length&&seen.size<80){
@@ -164,7 +168,7 @@ async function main(){
      if(!input||!/^mock[A-Z]/.test(input))continue
      const sourceFor=id=>{
        const imp=nodes(root,'import_statement').find(n=>nodes(n,'import_specifier').some(v=>v.text===id))
-       return imp&&edges.find(e=>e.parent===file&&e.line===line(imp))?.target
+       return imp&&referencedModule(file,imp,edges)
      }
      const target=sourceFor(component),source=sourceFor(input)
      if(!target||!source)continue
@@ -242,8 +246,7 @@ async function main(){
  function relativeImports(file,root,edges){
    const imports=new Map()
    for(const statement of nodes(root,'import_statement')){
-     const target=edges?edges.find(edge=>edge.parent===file&&edge.line===line(statement))?.target:
-       linkedModule(file,field(statement,'source')?.text.slice(1,-1))
+     const target=referencedModule(file,statement,edges)
      if(!target)continue
      for(const spec of nodes(statement,'import_specifier')){
        imports.set(field(spec,'alias')?.text||name(spec),{target,exported:name(spec)})
@@ -278,7 +281,7 @@ async function main(){
    if(view.id===root.id){
      for(const statement of root.namedChildren.filter(node=>node.type==='export_statement')){
        const spec=nodes(statement,'export_specifier').find(node=>field(node,'alias')?.text==='default')
-       const target=edges.find(edge=>edge.parent===file&&edge.line===line(statement))?.target
+       const target=referencedModule(file,statement,edges)
        const component=name(spec)
        if(!target||!component)continue
        const targetRoot=parse(null,target)
@@ -289,10 +292,12 @@ async function main(){
    for(const tag of [...nodes(view,'jsx_opening_element'),...nodes(view,'jsx_self_closing_element')]){
      const component=name(tag)
      if(!component||!/^\p{Lu}/u.test(component)||parts.some(part=>part.component===component))continue
-     const {target,exported}=imports.get(component)||{target:file,exported:component}
-     const targetRoot=target===file?root:parse(null,target)
+     const imported=imports.get(component)
+     const resolved=imported&&importedDeclaration(imported)
+     const target=resolved?.file||imported?.target||file
+     const targetRoot=resolved?.root||(target===file?root:parse(null,target))
      if(!targetRoot)continue
-     const definition=exportedFunction(targetRoot,exported)
+     const definition=resolved?.node||(imported?null:exportedFunction(targetRoot,component))
      if(definition||target!==file)parts.push({file,target,component,tag,targetRoot,definition})
    }
    return parts
@@ -427,15 +432,82 @@ async function main(){
    const value=routeId.text.slice(1,-1)
    if(!value.startsWith('/'))return
    const segments=value.split('/').filter(Boolean)
-   if(segments.at(-1)?.startsWith('_')&&!value.endsWith('/'))return
+   const layout=segments.at(-1)?.startsWith('_')&&!value.endsWith('/')
    const routePath='/'+segments.filter(segment=>!/^[_()]/.test(segment))
      .map(segment=>segment.replace(/_$/,'').replace(/\[([^\]]+)\]/g,'$1')).join('/')
    const options=field(registration,'arguments')?.namedChildren[0]
-   const component=options?.namedChildren.find(node=>node.type==='pair'&&field(node,'key')?.text==='component')
-   const target=field(component,'value')
-   const definition=target?.type==='identifier'?exportedFunction(root,target.text):
-     ['arrow_function','function_expression'].includes(target?.type)?target:null
-   return {route:routePath,definition}
+   const roles=new Set(['beforeLoad','loader','component','errorComponent','pendingComponent','notFoundComponent'])
+   const entries=(options?.namedChildren||[]).flatMap(node=>{
+     const role=field(node,'key')?.text||name(node)
+     if(!roles.has(role))return []
+     const target=node.type==='method_definition'?node:field(node,'value')
+     return target?[{role,target}]:[]
+   })
+   return {route:routePath,routeId:value,entries,layout}
+ }
+ function stackBindings(entry){
+   const {targetRoot:root,definition}=entry
+   const body=field(definition,'body')
+   if(body?.type!=='statement_block')return []
+   const variables=body.namedChildren.flatMap(node=>node.type==='lexical_declaration'&&node.children.some(token=>token.type==='const')?
+     node.namedChildren.filter(item=>item.type==='variable_declarator'):[])
+   const local=symbol=>field(variables.find(item=>name(item)===symbol),'value')
+   const imported=(module,symbol)=>new Set(root.namedChildren.filter(node=>node.type==='import_statement'&&
+     field(node,'source')?.text.slice(1,-1)===module).flatMap(node=>nodes(node,'import_specifier'))
+     .filter(node=>name(node)===symbol).map(node=>field(node,'alias')?.text||symbol))
+   const matches=imported('@tanstack/react-router','useMatches')
+   const states=imported('react','useState')
+   const source=variables.filter(variable=>{
+     const call=field(variable,'value')
+     if(!matches.has(field(call,'function')?.text))return false
+     const selector=field(field(call,'arguments')?.firstNamedChild?.namedChildren.find(node=>
+       node.type==='pair'&&field(node,'key')?.text==='select'),'value')
+     const returned=field(selector,'body')
+     const access=field(returned,'function')
+     return field(access,'property')?.text==='at'&&field(access,'object')?.text===field(selector,'parameters')?.firstNamedChild?.text&&
+       field(returned,'arguments')?.firstNamedChild?.text==='-1'
+   })
+   if(source.length!==1)return []
+   const leaf=name(source[0])
+   const matchBindings=new Set([leaf])
+   for(const variable of variables){
+     const tuple=field(variable,'name'),call=field(variable,'value')
+     if(tuple?.type!=='array_pattern'||!states.has(field(call,'function')?.text))continue
+     const [value,setter]=tuple.namedChildren
+     const seed=field(call,'arguments')?.firstNamedChild
+     const conditional=field(seed,'body')
+     if(conditional?.type!=='ternary_expression'||field(conditional,'consequence')?.text!==leaf||
+        field(conditional,'alternative')?.text!=='undefined')continue
+     const updates=nodes(body,'call_expression').filter(node=>field(node,'function')?.text===setter?.text)
+     if(value?.type==='identifier'&&updates.length&&updates.every(node=>field(node,'arguments')?.firstNamedChild?.text===leaf))
+       matchBindings.add(value.text)
+   }
+   const ids=new Set(variables.filter(node=>{
+     const value=field(node,'value')
+     return value?.type==='member_expression'&&field(value,'property')?.text==='routeId'&&
+       matchBindings.has(field(value,'object')?.text)
+   }).map(name))
+   const access=nodes(body,'subscript_expression').filter(node=>{
+     const key=field(node,'index')
+     return (ids.has(key?.text)||field(key,'operator')?.text==='??'&&ids.has(field(key,'left')?.text)&&
+       field(key,'right')?.type==='string')&&local(field(node,'object')?.text)?.type==='object'
+   })
+   if(access.length!==1)return []
+   const table=local(field(access[0],'object').text)
+   if(table.namedChildren.some(node=>node.type!=='pair'&&!node.type.endsWith('comment')))return []
+   const pair=(object,key)=>object?.namedChildren.find(node=>node.type==='pair'&&field(node,'key')?.text===key)
+   return table.namedChildren.flatMap(row=>{
+     const key=field(row,'key'),array=field(row,'value')
+     if(key?.type!=='string'||array?.type!=='array')return []
+     const screens=array.namedChildren.flatMap(node=>{
+       const value=node.type==='identifier'?local(node.text):node
+       let jsx=field(pair(value,'content'),'value')
+       while(jsx?.type==='parenthesized_expression')jsx=jsx.firstNamedChild
+       return /^jsx_/.test(jsx?.type||'')?[{...entry,definition:jsx,component:node.type==='identifier'?node.text:'Màn hình',
+         role:'stack',usage:row,lookup:access[0]}]:[]
+     })
+     return screens.length===array.namedChildren.length?[[key.text.slice(1,-1),screens]]:[]
+   })
  }
  function nextRoute(file){
    const match=/(?:^|\/)app\/(.*\/)?(?:page|route)\.[jt]sx?$/.exec(file)
@@ -541,8 +613,9 @@ async function main(){
    }
    return {node:view,label:'Thân thành phần'}
  }
- function attachSourceGroups(flow,root,entry=exportedFunction(root,'default')){
-   const queue=[{target:flow.file,targetRoot:root,definition:entry||root,component:name(entry)||path.posix.basename(flow.file)}]
+ function attachSourceGroups(flow,root,entry=exportedFunction(root,'default'),routeEntries=[]){
+   const queue=routeEntries.length?[...routeEntries]:
+     [{target:flow.file,targetRoot:root,definition:entry||root,component:name(entry)||path.posix.basename(flow.file)}]
    const visited=new Set()
    const grouped=[]
    while(queue.length){
@@ -589,8 +662,6 @@ async function main(){
        if(callee){
          const service=declaration.root
          row.target=ref(declaration.file,callee)
-         if(!method&&/^use[A-Z]/.test(symbol))
-           queue.push({target:declaration.file,targetRoot:service,definition:callee,component:symbol})
          if(call.type==='call_expression'&&!method){
            const query=queryRequest(declaration,(file,root,callee)=>{
              const entry=relativeImports(file,root).get(callee)
@@ -599,6 +670,8 @@ async function main(){
            if(query?.http)row.http=query.http
            if(query?.message)row.unresolved=query.message
          }
+         if(!row.http&&!method&&/^use[A-Z]/.test(symbol))
+           queue.push({target:declaration.file,targetRoot:service,definition:callee,component:symbol})
          const http=nodes(callee,'call_expression').map(candidate=>{
            const fn=field(candidate,'function')
            const member=fn?.type==='await_expression'?fn.namedChildren[0]:fn
@@ -704,7 +777,7 @@ async function main(){
    }
    return flows
  }
- const results=[],labels=new Map(),navigationPages=[]
+ const results=[],labels=new Map(),navigationPages=[],navigationLayouts=[]
  for(const file of [...files].sort((a,b)=>Number(/Page\./.test(b))-Number(/Page\./.test(a)))){
    try{
     const root=parse(null,file)
@@ -734,7 +807,8 @@ async function main(){
       continue
     }
     const tanStack=tanStackRoute(root)
-    if(tanStack)navigationPages.push({file,root,edges:links(file,file),...tanStack,framework:'tanstack'})
+    if(tanStack)(tanStack.layout?navigationLayouts:navigationPages)
+      .push({file,root,edges:links(file,file),...tanStack,framework:'tanstack'})
     const first=results.length
     for(const awaited of nodes(root,'await_expression')){
       const call=awaited.namedChildren[0]
@@ -843,25 +917,65 @@ async function main(){
     }
    }catch{}
  }
- for(const {file,root,edges,route,definition,framework} of navigationPages){
+ function resolveRouteEntries({file,root,edges,entries}){
+   const imports=relativeImports(file,root,edges)
+   return (entries||[]).flatMap(({role,target})=>{
+     const imported=target.type==='identifier'&&imports.get(target.text)
+     const declaration=imported&&importedDeclaration(imported)
+     const definition=declaration?.node||(imported?null:target.type==='identifier'?exportedFunction(root,target.text):target)
+     if(!definition||!['function_declaration','function_expression','arrow_function','method_definition'].includes(definition.type))return []
+     return [{target:declaration?.file||file,targetRoot:declaration?.root||root,definition,
+       component:role+(target.type==='identifier'?' · '+target.text:''),role,usage:target}]
+   })
+ }
+ const stackRoutes=new Map()
+ for(const layout of navigationLayouts){
+   const component=resolveRouteEntries(layout).find(item=>item.role==='component')
+   if(!component)continue
+   for(const [id,screens] of stackBindings(component)){
+     if(!id.startsWith(layout.routeId+'/'))continue
+     const candidates=stackRoutes.get(id)||[]
+     candidates.push({screens,edges:layout.edges,directory:path.posix.dirname(layout.file)})
+     stackRoutes.set(id,candidates)
+   }
+ }
+ for(const page of navigationPages){
+   const {file,root,route,routeId,entries,framework}=page
    const labelsForRoute=labels.get(route)
-   const entry=definition||exportedFunction(root,'default')||root
-   const parts=navigationParts(file,root,edges,entry)
+   const entry=exportedFunction(root,'default')||root
+   const routeEntries=resolveRouteEntries(page)
+   const component=routeEntries.find(item=>item.role==='component')
+   const stacks=!component&&stackRoutes.get(routeId)?.filter(item=>item.directory==='.'||file.startsWith(item.directory+'/'))
+   const stack=stacks?.length===1?stacks[0]:null
+   if(stack)routeEntries.push(...stack.screens)
+   const edges=stack?[...new Map([...page.edges,...stack.edges].map(edge=>
+     [[edge.parent,edge.target,edge.line].join('|'),edge])).values()]:page.edges
+   const parts=component?[
+     ...(component.target!==file?[{component:component.usage.text,target:component.target,usage:ref(file,component.usage),
+       source:ref(component.target,component.definition),fields:[],calls:callsIn(component.target,component.definition)}]:[]),
+     ...navigationParts(component.target,component.targetRoot,edges,component.definition)
+   ]:stack?stack.screens.flatMap(screen=>navigationParts(screen.target,screen.targetRoot,edges,screen.definition)
+     .map(part=>({...part,routeBinding:ref(screen.target,screen.usage),routeLookup:ref(screen.target,screen.lookup)}))):
+     framework==='tanstack'?[]:navigationParts(file,root,edges,entry)
+   const reactComponent=Boolean(stack||component&&(parts.length||nodes(component.definition,'jsx_opening_element').length||
+     nodes(component.definition,'jsx_self_closing_element').length))
+   const routeNote=framework==='tanstack'&&!component&&!stack&&entries?.some(item=>item.role==='loader')?
+     'Đã đọc loader của '+route+'; chưa tìm được thành phần màn hình từ khai báo tuyến.':undefined
    const rev=lastCommit(file)
    const title=labelsForRoute?.size===1?[...labelsForRoute][0]+' · '+route:route
    const owner=request?.packages?.find(directory=>directory==='.'||file.startsWith(directory+'/'))
    const tanstackStart=framework==='tanstack'&&request?.startPackages?.includes(owner)
    const direct=parts.length===1?results.filter(flow=>flow.file===parts[0].target&&flow.promiseCatch):[]
    if(direct.length===1&&!direct[0].route){
-     Object.assign(direct[0],{route,title,framework,tanstackStart})
+     Object.assign(direct[0],{route,title,framework,tanstackStart,reactComponent,routeNote})
      const outline={file,edges}
-     attachSourceGroups(outline,root,entry)
+     attachSourceGroups(outline,root,entry,routeEntries)
      direct[0].sourceGroups=outline.sourceGroups
      continue
    }
-   const flow={file,parts,edges,hashes,rev,mocks:[],start:ref(file,entry),route,framework,tanstackStart,
+   const flow={file,parts,edges,hashes,rev,mocks:[],start:ref(file,entry),route,framework,tanstackStart,reactComponent,routeNote,
      title,changed:!rev||isDirty(file)}
-   attachSourceGroups(flow,root,entry)
+   attachSourceGroups(flow,root,entry,routeEntries)
    results.push(flow)
  }
  if(!request)return results

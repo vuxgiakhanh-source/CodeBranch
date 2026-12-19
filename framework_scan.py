@@ -146,6 +146,8 @@ def detect_frameworks(root, names):
 
 def framework_report(evidence, notes, flows, failures):
     items = defaultdict(set)
+    shared_react = set()
+    route_notes = []
     for flow in flows:
         key = flow.get('framework')
         if key in FRAMEWORKS and key not in {'fastapi', 'spring'}:
@@ -153,6 +155,11 @@ def framework_report(evidence, notes, flows, failures):
             evidence[key].add(flow['file'])
             if flow.get('tanstackStart'):
                 items['tanstack-start'].add((flow['file'], flow.get('route')))
+            if flow.get('reactComponent') and 'react' in evidence:
+                shared_react.add(flow['file'])
+                items['react'].add((flow['file'], flow.get('route')))
+            if flow.get('routeNote'):
+                route_notes.append({'file': flow['file'], 'message': flow['routeNote']})
         backends = [flow.get('backend'), *(row.get('http', {}).get('backend')
                     for group in flow.get('sourceGroups', []) for row in group['rows'])]
         for backend in backends:
@@ -168,8 +175,13 @@ def framework_report(evidence, notes, flows, failures):
         failure = failures.get(key)
         count = len(items[key])
         status = ('partial' if count else 'blocked') if failure else 'ready' if count else 'empty' if hint else 'unsupported'
+        message = failure or (hint if not count and hint else
+                              'Chưa có bộ đọc sơ đồ cho framework này. Có thể xem bản đồ tệp và chỉ mục hàm.' if not hint else '')
+        ranked = sorted(files)
+        if key == 'react' and shared_react and not failure:
+            ranked = sorted(shared_react) + sorted(files - shared_react)
+            message = 'Các thành phần đã nối nằm trong sơ đồ tuyến TanStack Router.'
         rows.append({'id': key, 'label': label, 'status': status, 'count': count,
-                     'files': sorted(files)[:12], 'evidenceCount': len(files),
-                     'message': failure or (hint if not count and hint else
-                                            'Chưa có bộ đọc sơ đồ cho framework này. Có thể xem bản đồ tệp và chỉ mục hàm.' if not hint else '')})
-    return {'frameworks': rows, 'notes': notes[:20]}
+                     'files': ranked[:12],
+                     'evidenceCount': len(files), 'message': message})
+    return {'frameworks': rows, 'notes': [*notes, *route_notes][:20]}

@@ -94,6 +94,10 @@ function pageMap(f,title,hits){
      ...(local.length?[topic('java-local','Xử lý trong controller',CodeXml,'#a75228',f.signature.file,local)]:[]),
      topic('api',f.dynamic?'Lớp xử lý':'Controller',CodeXml,'#7940df',f.signature.file,[],f.controller),
      ...services.map(e=>topic(e.key,e.name+'()',Boxes,'#16796e',e.target.file,e.children,e.targetOwner)),
+     ...(f.websocket?.length?[{id:'websocket',label:'WebSocket',Icon:Server,color:'#5263b6',
+       sub:f.websocket.length+' vị trí gửi trong mã',leaves:f.websocket.map((link,i)=>withWork({
+         id:'ws-'+i,label:link.packet,hint:[link.method&&link.method+'()',link.unresolved,link.runtime].filter(Boolean).join(' · '),
+         files:[link.origin.file,link.send.file,link.handler?.file].filter(Boolean)},hits))}]:[]),
      ...(conditional.length?[topic('java-callbacks','Điều kiện và gọi lại',ListChecks,'#a13e73',f.signature.file,conditional)]:[]),
      ...(ok.length?[topic('java-ok','Nếu thành công',Check,'#13714a',f.signature.file,ok)]:[]),
      ...(errors.size?[{id:'java-errors',label:'Ngoại lệ trong mã',sub:errors.size+' vị trí bắt hoặc ném lỗi',Icon:TriangleAlert,color:'#b42e48',leaves:[...errors.values()]}]:[]),
